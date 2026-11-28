@@ -133,6 +133,30 @@ const field = {
   const fieldError = (f: Field) =>
     showError(f) && <p style={{ color: 'red', marginTop: 0, marginBottom: 16 }}>{showError(f)}</p>;
 
+  // Same red as the "+ Create Auction" button on the list page.
+  const RED = '#dc2626';
+  const btnBase = {
+    padding: '10px 20px',
+    borderRadius: 6,
+    fontSize: 14,
+    fontWeight: 600,
+    cursor: 'pointer',
+  };
+  const submitDisabled = saving || !isValid;
+  const primaryBtn = {
+    ...btnBase,
+    background: RED,
+    color: '#fff',
+    border: 'none',
+    ...(submitDisabled && { opacity: 0.5, cursor: 'not-allowed' }),
+  };
+  const secondaryBtn = {
+    ...btnBase,
+    background: '#fff',
+    color: RED,
+    border: `1px solid ${RED}`,
+  };
+
   const heading = isEdit ? 'Edit Auction' : 'Create Auction';
 
   if (isEdit && loading) {
@@ -191,10 +215,12 @@ const field = {
 
         {error && <p style={{ color: 'red' }}>{error}</p>}
 
-        <button type="submit" disabled={saving || !isValid}>
-          {saving ? 'Saving...' : isEdit ? 'Save Changes' : 'Create Auction'}
-        </button>{' '}
-        <button type="button" onClick={() => navigate(backTo)}>Cancel</button>
+        <div style={{ display: 'flex', gap: 12, marginTop: 8 }}>
+          <button type="submit" disabled={submitDisabled} style={primaryBtn}>
+            {saving ? 'Saving...' : isEdit ? 'Save Changes' : 'Create Auction'}
+          </button>
+          <button type="button" onClick={() => navigate(backTo)} style={secondaryBtn}>Cancel</button>
+        </div>
       </form>
     </div>
   );
