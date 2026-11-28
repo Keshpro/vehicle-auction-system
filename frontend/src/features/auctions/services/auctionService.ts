@@ -50,6 +50,31 @@ export async function createAuction(input: CreateAuctionInput): Promise<Auction>
   }
   return res.json();
 }
+export interface UpdateAuctionInput {
+  title: string;
+  startsAt: string;
+  endsAt: string;
+}
+
+export async function updateAuction(id: number, input: UpdateAuctionInput): Promise<void> {
+  const res = await fetch(`${API_BASE}/auctions/${id}`, {
+    method: 'PUT',
+    credentials: 'include',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(input),
+  });
+  if (!res.ok) {
+    let msg = `Failed to update auction (${res.status})`;
+    try {
+      const data = await res.json();
+      if (data?.message) msg = data.message;
+      else if (data?.errors) msg = Object.values(data.errors).flat().join(' ');
+    } catch {
+      /* ignore */
+    }
+    throw new Error(msg);
+  }
+}
 export async function publishAuction(id: number): Promise<void> {
   const res = await fetch(`${API_BASE}/auctions/${id}/publish`, {
     method: 'POST',

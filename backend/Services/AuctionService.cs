@@ -21,23 +21,54 @@ public class AuctionService
     {
         return _repository.GetByIdAsync(id);
     }
-        public async Task<int> CreateAuctionAsync(DTOs.CreateAuctionRequest request, int adminUserId)
+    // Shared create/update rules. Returns the trimmed title.
+    private static string ValidateAuctionInput(string? rawTitle, DateTime startsAt, DateTime endsAt)
     {
-        var title = request.Title?.Trim() ?? string.Empty;
+        var title = rawTitle?.Trim() ?? string.Empty;
         if (title.Length == 0)
             throw new ArgumentException("Title is required.");
         if (title.Length > 150)
             throw new ArgumentException("Title must be at most 150 characters.");
 
-        if (request.StartsAt < DateTime.Now)
+        if (startsAt < DateTime.Now)
             throw new ArgumentException("StartsAt cannot be in the past.");
 
-        if (request.EndsAt <= request.StartsAt)
+        if (endsAt <= startsAt)
             throw new ArgumentException("EndsAt must be later than StartsAt.");
+
+        return title;
+    }
+
+        public async Task<int> CreateAuctionAsync(DTOs.CreateAuctionRequest request, int adminUserId)
+    {
+        var title = ValidateAuctionInput(request.Title, request.StartsAt, request.EndsAt);
 
         return await _repository.CreateAsync(
             title, request.Description,
             request.StartsAt, request.EndsAt, adminUserId);
+    }
+
+    // Returns false when the auction does not exist.
+    // Throws ArgumentException for invalid input and InvalidOperationException
+    // when the auction is not in a state that allows editing.
+    public async Task<bool> UpdateAuctionAsync(int id, DTOs.UpdateAuctionRequest request, int adminUserId)
+    {
+        var title = ValidateAuctionInput(request.Title, request.StartsAt, request.EndsAt);
+
+        var result = await _repository.UpdateDraftAsync(
+            id, title, request.StartsAt, request.EndsAt, adminUserId);
+
+        return result switch
+        {
+            UpdateAuctionResult.Updated => true,
+            UpdateAuctionResult.NotFound => false,
+            UpdateAuctionResult.NotDraft =>
+                throw new InvalidOperationException("Only Draft auctions can be updated."),
+            UpdateAuctionResult.LotsOutsideWindow =>
+                throw new InvalidOperationException(
+                    "Existing lots must stay inside the auction window. Adjust the lot bidding times first."),
+            _ => throw new InvalidOperationException("Unexpected update result."),
+        };
     }
         public async Task PublishAuctionAsync(int id, int adminUserId)
     {

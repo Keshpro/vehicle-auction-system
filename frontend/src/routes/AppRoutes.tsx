@@ -26,6 +26,7 @@ export default function AppRoutes() {
           <Route path="auctions" element={<AuctionListPage />} />
           <Route path="auctions/new" element={<CreateAuctionPage />} />
           <Route path="auctions/:id" element={<AuctionDetailsPage />} />
+          <Route path="auctions/:id/edit" element={<CreateAuctionPage />} />
         </Route>
 
         {/* Real Auction Listing and Bid Management */}

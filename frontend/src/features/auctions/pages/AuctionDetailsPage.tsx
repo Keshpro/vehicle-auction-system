@@ -125,6 +125,7 @@ export default function AuctionDetailsPage() {
     );
   }
 
+  const canEdit = auction.status === 'Draft';
   const canPublish = auction.status === 'Draft';
   const canCancel = auction.status === 'Draft' || auction.status === 'Scheduled';
 
@@ -135,6 +136,14 @@ export default function AuctionDetailsPage() {
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 16 }}>
         <h1>{auction.title}</h1>
         <div>
+          {canEdit && (
+            <Link
+              to={`/admin/auctions/${auction.auctionId}/edit`}
+              style={{ ...btn, marginRight: 8, color: 'inherit', textDecoration: 'none', display: 'inline-block' }}
+            >
+              Edit
+            </Link>
+          )}
           {canPublish && (
             <button style={btn} disabled={busy} onClick={onPublish}>
               {busy ? 'Working...' : 'Publish'}

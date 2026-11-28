@@ -52,6 +52,31 @@ public class AuctionsController : ControllerBase
             return BadRequest(new { message = ex.Message });
         }
     }
+    [HttpPut("{id:int}")]
+    [Authorize(Roles = "Admin")]
+    public async Task<IActionResult> Update(int id, [FromBody] DTOs.UpdateAuctionRequest request)
+    {
+        if (!TryGetCurrentUserId(out var adminId))
+            return Unauthorized(new { message = "Unable to identify the logged-in admin." });
+
+        try
+        {
+            var found = await _service.UpdateAuctionAsync(id, request, adminId);
+            if (!found)
+                return NotFound(new { message = $"Auction {id} not found." });
+
+            var updated = await _service.GetAuctionAsync(id);
+            return Ok(updated);
+        }
+        catch (ArgumentException ex)
+        {
+            return BadRequest(new { message = ex.Message });
+        }
+        catch (InvalidOperationException ex)
+        {
+            return BadRequest(new { message = ex.Message });
+        }
+    }
         [HttpPost("{id:int}/publish")]
     [Authorize(Roles = "Admin")]
     public async Task<IActionResult> Publish(int id)
