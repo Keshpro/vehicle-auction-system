@@ -3,14 +3,16 @@ using VehicleAuction.Api.Repositories;
 
 var builder = WebApplication.CreateBuilder(args);
 
-// Register Controllers
+
 builder.Services.AddControllers();
 builder.Services.AddScoped<VehicleAuction.Api.Repositories.AuctionRepository>();
 builder.Services.AddScoped<VehicleAuction.Api.Services.AuctionService>();
 builder.Services.AddScoped<BidRepository>();
 builder.Services.AddScoped<VehicleAuction.Api.Services.BidService>();
+builder.Services.AddScoped<LotRepository>();
+builder.Services.AddScoped<VehicleAuction.Api.Services.LotService>();
 
-// Authentication for Registration and Login
+
 builder.Services.AddAuthentication(
     CookieAuthenticationDefaults.AuthenticationScheme
 )
@@ -34,14 +36,14 @@ builder.Services.AddAuthentication(
 
 builder.Services.AddAuthorization();
 
-// Register Database Migration Service
+
 builder.Services.AddScoped<
     VehicleAuction.Api.Services.DatabaseMigrationService>();
 
-// Register Vehicle Repository
+
 builder.Services.AddScoped<VehicleRepository>();
 
-// Configure React Frontend CORS
+
 builder.Services.AddCors(options =>
 {
     options.AddPolicy("ReactFrontend", policy =>
