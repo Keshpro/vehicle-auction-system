@@ -7,6 +7,7 @@ import {
   getAuctionReport,
   publishAuction,
 } from '../services/auctionService';
+import LotsSection from '../components/LotsSection';
 
 export default function AuctionDetailsPage() {
   const { id } = useParams();
@@ -187,6 +188,12 @@ export default function AuctionDetailsPage() {
           <p>No lot summary available.</p>
         )}
       </div>
+
+      <LotsSection
+        auctionId={auction.auctionId}
+        auctionStatus={auction.status}
+        onLotCreated={() => setReloadKey((k) => k + 1)}
+      />
     </div>
   );
 }
