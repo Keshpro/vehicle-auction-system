@@ -11,6 +11,7 @@ DELIMITER $$
 CREATE PROCEDURE sp_register_for_auction(IN p_auction_id INT, IN p_user_id INT)
 BEGIN
   DECLARE v_auction_status VARCHAR(20);
+  DECLARE v_auction_ends DATETIME;
   DECLARE v_account_status VARCHAR(20);
   DECLARE v_approval_status VARCHAR(20);
   DECLARE v_existing INT;
@@ -34,6 +35,16 @@ BEGIN
   IF v_auction_status <> 'Scheduled' THEN
     SIGNAL SQLSTATE '45000'
       SET MESSAGE_TEXT = 'Registration is only open for Scheduled auctions';
+  END IF;
+
+  -- Server-side rule: no registering once the auction's end time has passed.
+  -- The UI also hides Register for ended auctions, but the API must not rely on that.
+  -- The auction row is already locked by the SELECT ... FOR UPDATE above.
+  SELECT ends_at INTO v_auction_ends
+  FROM auctions WHERE auction_id = p_auction_id;
+
+  IF v_auction_ends <= NOW() THEN
+    SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'Auction has already ended';
   END IF;
 
   -- Same eligibility rule the bidding code uses: Active user + Approved bidder profile.
