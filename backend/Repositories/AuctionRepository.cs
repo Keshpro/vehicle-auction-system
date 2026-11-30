@@ -3,6 +3,14 @@ using VehicleAuction.Api.Models;
 
 namespace VehicleAuction.Api.Repositories;
 
+public enum UpdateAuctionResult
+{
+    Updated,
+    NotFound,
+    NotDraft,
+    LotsOutsideWindow
+}
+
 public class AuctionRepository
 {
     private readonly string _connectionString;
@@ -151,4 +159,111 @@ public class AuctionRepository
 
         await cmd.ExecuteNonQueryAsync();
     }
+    public async Task<UpdateAuctionResult> UpdateDraftAsync(int auctionId, string title,
+        DateTime startsAt, DateTime endsAt, int actorUserId)
+    {
+        await using var connection = new MySqlConnection(_connectionString);
+        await connection.OpenAsync();
+        await using var tx = await connection.BeginTransactionAsync();
+
+        // Lock the row so the status can't change between the check and the update.
+        string? status;
+        await using (var cmd = new MySqlCommand(
+            "SELECT status FROM auctions WHERE auction_id = @id FOR UPDATE", connection, tx))
+        {
+            cmd.Parameters.AddWithValue("@id", auctionId);
+            status = await cmd.ExecuteScalarAsync() as string;
+        }
+
+        if (status == null)
+        {
+            await tx.RollbackAsync();
+            return UpdateAuctionResult.NotFound;
+        }
+        if (status != "Draft")
+        {
+            await tx.RollbackAsync();
+            return UpdateAuctionResult.NotDraft;
+        }
+
+        // Same rule as trg_lot_before_insert: lots must sit inside the auction window.
+        await using (var cmd = new MySqlCommand(
+            @"SELECT COUNT(*) FROM vehicle_lots
+              WHERE auction_id = @id
+                AND (bidding_starts_at < @startsAt OR bidding_ends_at > @endsAt)",
+            connection, tx))
+        {
+            cmd.Parameters.AddWithValue("@id", auctionId);
+            cmd.Parameters.AddWithValue("@startsAt", startsAt);
+            cmd.Parameters.AddWithValue("@endsAt", endsAt);
+            if (Convert.ToInt32(await cmd.ExecuteScalarAsync()) > 0)
+            {
+                await tx.RollbackAsync();
+                return UpdateAuctionResult.LotsOutsideWindow;
+            }
+        }
+
+        await using (var cmd = new MySqlCommand(
+            @"UPDATE auctions
+              SET title = @title, starts_at = @startsAt, ends_at = @endsAt
+              WHERE auction_id = @id",
+            connection, tx))
+        {
+            cmd.Parameters.AddWithValue("@id", auctionId);
+            cmd.Parameters.AddWithValue("@title", title);
+            cmd.Parameters.AddWithValue("@startsAt", startsAt);
+            cmd.Parameters.AddWithValue("@endsAt", endsAt);
+            await cmd.ExecuteNonQueryAsync();
+        }
+
+        await using (var cmd = new MySqlCommand(
+            @"INSERT INTO audit_logs (actor_user_id, action, entity_type, entity_id, details)
+              VALUES (@actor, 'UPDATE_AUCTION', 'auction', @id, 'Draft auction details updated')",
+            connection, tx))
+        {
+            cmd.Parameters.AddWithValue("@actor", actorUserId);
+            cmd.Parameters.AddWithValue("@id", auctionId);
+            await cmd.ExecuteNonQueryAsync();
+        }
+
+        await tx.CommitAsync();
+        return UpdateAuctionResult.Updated;
+    }
+    public async Task CancelAsync(int auctionId, int actorUserId)
+    {
+        await using var connection = new MySqlConnection(_connectionString);
+        await connection.OpenAsync();
+
+        await using var cmd = new MySqlCommand("sp_cancel_auction", connection)
+        {
+            CommandType = System.Data.CommandType.StoredProcedure
+        };
+        cmd.Parameters.AddWithValue("p_auction_id", auctionId);
+        cmd.Parameters.AddWithValue("p_actor", actorUserId);
+
+        await cmd.ExecuteNonQueryAsync();
+    }
+    public async Task<AuctionReport?> GetReportAsync(int auctionId)
+{
+    await using var conn = new MySqlConnection(_connectionString);
+    await conn.OpenAsync();
+    await using var cmd = new MySqlCommand("sp_auction_lot_report", conn)
+    {
+        CommandType = System.Data.CommandType.StoredProcedure
+    };
+    cmd.Parameters.AddWithValue("p_auction_id", auctionId);
+
+    await using var r = await cmd.ExecuteReaderAsync();
+    if (!await r.ReadAsync()) return null;
+    return new AuctionReport
+    {
+        AuctionId = r.GetInt32("auction_id"),
+        TotalLots = r.GetInt32("total_lots"),
+        Scheduled = r.GetInt32("scheduled"),
+        OpenLots = r.GetInt32("open_lots"),
+        Closed = r.GetInt32("closed"),
+        Withdrawn = r.GetInt32("withdrawn"),
+        TotalStartingPrice = r.GetDecimal("total_starting_price")
+    };
+}
 }
