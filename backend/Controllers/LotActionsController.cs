@@ -1,0 +1,43 @@
+using System.Security.Claims;
+using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Mvc;
+using MySqlConnector;
+using VehicleAuction.Api.Services;
+
+namespace VehicleAuction.Api.Controllers;
+
+[ApiController]
+[Route("api/lots")]
+public class LotActionsController : ControllerBase
+{
+    private readonly LotService _service;
+
+    public LotActionsController(LotService service)
+    {
+        _service = service;
+    }
+
+    private bool TryGetCurrentUserId(out int userId) =>
+        int.TryParse(User.FindFirstValue(ClaimTypes.NameIdentifier), out userId);
+
+    [HttpPost("{lotId:int}/withdraw")]
+    [Authorize(Roles = "Admin")]
+    public async Task<IActionResult> Withdraw(int lotId)
+    {
+        if (!TryGetCurrentUserId(out var adminId))
+            return Unauthorized(new { message = "Unable to identify the logged-in admin." });
+
+        try
+        {
+            await _service.WithdrawLotAsync(lotId, adminId);
+            return Ok(new { message = "Lot withdrawn." });
+        }
+        catch (MySqlException ex) when (ex.SqlState == "45000")
+        {
+            var message = ex.Message;
+            if (message == "Lot not found")
+                return NotFound(new { message });
+            return BadRequest(new { message });
+        }
+    }
+}
