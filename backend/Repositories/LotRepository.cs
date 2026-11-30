@@ -136,6 +136,21 @@ public class LotRepository
         return Convert.ToInt32(await cmd.ExecuteScalarAsync());
     }
 
+    public async Task WithdrawAsync(int lotId, int actorUserId)
+    {
+        await using var connection = new MySqlConnection(_connectionString);
+        await connection.OpenAsync();
+
+        await using var cmd = new MySqlCommand("sp_withdraw_lot", connection)
+        {
+            CommandType = System.Data.CommandType.StoredProcedure
+        };
+        cmd.Parameters.AddWithValue("p_lot_id", lotId);
+        cmd.Parameters.AddWithValue("p_actor", actorUserId);
+
+        await cmd.ExecuteNonQueryAsync();
+    }
+
     private static Lot MapLot(MySqlDataReader reader)
     {
         var make = reader.GetString("make");

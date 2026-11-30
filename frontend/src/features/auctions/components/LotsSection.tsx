@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import type { FormEvent } from 'react';
 import type { Lot } from '../types/lot.types';
-import { createLot, getLots } from '../services/lotService';
+import { createLot, getLots, withdrawLot } from '../services/lotService';
 
 type Field =
   | 'vehicleId'
@@ -113,6 +113,9 @@ export default function LotsSection({ auctionId, auctionStatus, onLotCreated }: 
   const [saving, setSaving] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
 
+  const [withdrawingId, setWithdrawingId] = useState<number | null>(null);
+  const [withdrawError, setWithdrawError] = useState<string | null>(null);
+
   useEffect(() => {
     let ignore = false;
     setLoading(true);
@@ -169,6 +172,22 @@ export default function LotsSection({ auctionId, auctionStatus, onLotCreated }: 
       setSaving(false);
     }
   };
+
+  const onWithdraw = async (lot: Lot) => {
+    if (!window.confirm(`Withdraw lot #${lot.lotNumber} (${lot.vehicleLabel})? This cannot be undone.`)) return;
+    setWithdrawingId(lot.lotId);
+    setWithdrawError(null);
+    try {
+      await withdrawLot(lot.lotId);
+      setReloadKey((k) => k + 1);
+      onLotCreated();
+    } catch (err) {
+      setWithdrawError((err as Error).message);
+    } finally {
+      setWithdrawingId(null);
+    }
+  };
+  const canWithdraw = (lot: Lot) => lot.status !== 'Withdrawn' && lot.status !== 'Closed';
 
   const submitDisabled = saving || !isValid;
   const primaryBtn = {
@@ -228,6 +247,8 @@ export default function LotsSection({ auctionId, auctionStatus, onLotCreated }: 
         </form>
       )}
 
+      {withdrawError && <p style={{ color: 'red' }}>{withdrawError}</p>}
+
       {loading ? (
         <p>Loading lots...</p>
       ) : loadError ? (
@@ -250,6 +271,7 @@ export default function LotsSection({ auctionId, auctionStatus, onLotCreated }: 
                 <th style={th}>Bidding starts</th>
                 <th style={th}>Bidding ends</th>
                 <th style={th}>Status</th>
+                <th style={th}></th>
               </tr>
             </thead>
             <tbody>
@@ -263,6 +285,18 @@ export default function LotsSection({ auctionId, auctionStatus, onLotCreated }: 
                   <td style={td}>{fmt(lot.biddingStartsAt)}</td>
                   <td style={td}>{fmt(lot.biddingEndsAt)}</td>
                   <td style={td}>{lot.status}</td>
+                  <td style={td}>
+                    {canWithdraw(lot) && (
+                      <button
+                        type="button"
+                        style={{ ...secondaryBtn, padding: '4px 10px', fontSize: 13 }}
+                        disabled={withdrawingId !== null}
+                        onClick={() => onWithdraw(lot)}
+                      >
+                        {withdrawingId === lot.lotId ? 'Withdrawing...' : 'Withdraw'}
+                      </button>
+                    )}
+                  </td>
                 </tr>
               ))}
             </tbody>

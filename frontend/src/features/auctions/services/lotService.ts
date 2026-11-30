@@ -31,3 +31,11 @@ export async function createLot(auctionId: number, input: CreateLotInput): Promi
   if (!res.ok) throw await errorFrom(res, 'Failed to create lot');
   return res.json();
 }
+
+export async function withdrawLot(lotId: number): Promise<void> {
+  const res = await fetch(`${API_BASE}/lots/${lotId}/withdraw`, {
+    method: 'POST',
+    credentials: 'include',
+  });
+  if (!res.ok) throw await errorFrom(res, 'Failed to withdraw lot');
+}
