@@ -1,5 +1,4 @@
-
-import { Routes, Route } from "react-router-dom";
+import { Routes, Route, Navigate } from "react-router-dom";
 
 import VehicleListPage from "../pages/VehicleListPage";
 import AddVehiclePage from "../pages/AddVehiclePage";
@@ -11,13 +10,19 @@ import BrandVehiclesPage from "../pages/BrandVehiclesPage";
 export default function VehicleRoutes() {
   return (
     <Routes>
-      {/* Browse All Vehicle Brands */}
+
+      {/* Browse Vehicle Brands */}
       <Route
         index
         element={<BrowseVehiclesPage />}
       />
 
-      {/* Brand-Specific Vehicle Listings */}
+      <Route
+        path="browse"
+        element={<BrowseVehiclesPage />}
+      />
+
+      {/* Brand Specific Vehicles */}
       <Route
         path="brand/:brand"
         element={<BrandVehiclesPage />}
@@ -29,25 +34,23 @@ export default function VehicleRoutes() {
         element={<VehicleListPage />}
       />
 
-      {/* Existing Vehicle List URL */}
       <Route
         path="list"
         element={<VehicleListPage />}
       />
 
-      {/* Add New Vehicle */}
+      {/* Add Vehicle */}
       <Route
         path="add"
         element={<AddVehiclePage />}
       />
 
-      {/* Browse Brands Alternative URL */}
+      {/* Edit Vehicle */}
       <Route
-        path="browse"
-        element={<BrowseVehiclesPage />}
+        path="edit/:id"
+        element={<EditVehiclePage />}
       />
 
-      {/* Edit Existing Vehicle */}
       <Route
         path=":id/edit"
         element={<EditVehiclePage />}
@@ -58,6 +61,18 @@ export default function VehicleRoutes() {
         path=":id"
         element={<VehicleDetailsPage />}
       />
+
+      {/* Invalid Vehicle Route */}
+      <Route
+        path="*"
+        element={
+          <Navigate
+            to="/vehicles/manage"
+            replace
+          />
+        }
+      />
+
     </Routes>
   );
 }
