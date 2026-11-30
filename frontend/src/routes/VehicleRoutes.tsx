@@ -11,6 +11,7 @@ import VehicleDetailsPage from "../pages/VehicleDetailsPage";
 import BrowseVehiclesPage from "../pages/BrowseVehiclesPage";
 import BrandVehiclesPage from "../pages/BrandVehiclesPage";
 import ConsignorManagementPage from "../pages/ConsignorManagementPage";
+import YardManagementPage from "../pages/YardManagementPage";
 
 export default function VehicleRoutes() {
   return (
@@ -73,17 +74,14 @@ export default function VehicleRoutes() {
         element={<ConsignorManagementPage />}
       />
 
-      {/* Pending Module Pages */}
+      {/* Yard Location Management */}
 
       <Route
         path="yards"
-        element={
-          <Navigate
-            to="/vehicles/manage"
-            replace
-          />
-        }
+        element={<YardManagementPage />}
       />
+
+      {/* Reports - Pending */}
 
       <Route
         path="reports"
