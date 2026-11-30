@@ -1,9 +1,9 @@
-
 import {
   useEffect,
   useState,
   type ChangeEvent,
   type FormEvent,
+  type ReactNode,
 } from "react";
 
 import { Link, useNavigate } from "react-router-dom";
@@ -16,12 +16,17 @@ import {
   Loader2,
   Info,
   MapPin,
+  Users,
 } from "lucide-react";
 
 import {
   createVehicle,
   type VehicleRequest,
 } from "../services/vehicleService";
+
+// ==========================================
+// INTERFACES
+// ==========================================
 
 interface VehicleFormData {
   consignorId: string;
@@ -38,15 +43,28 @@ interface VehicleFormData {
   description: string;
 }
 
+interface Consignor {
+  consignorId: number;
+  name: string;
+  phone: string | null;
+  email: string | null;
+  address: string | null;
+}
+
 interface YardLocation {
   yardLocationId: number;
   locationName: string;
   address: string | null;
 }
 
-const API_BASE_URL =
+// ==========================================
+// CONFIGURATION
+// ==========================================
+
+const API_BASE_URL = (
   import.meta.env.VITE_API_BASE_URL ||
-  "http://localhost:5000";
+  "http://localhost:5000"
+).replace(/\/+$/, "");
 
 const initialForm: VehicleFormData = {
   consignorId: "",
@@ -64,7 +82,44 @@ const initialForm: VehicleFormData = {
 };
 
 const inputClass =
-  "w-full rounded-xl border border-white/15 bg-[#222226] px-4 py-3 text-sm text-white outline-none transition placeholder:text-zinc-500 focus:border-red-500 focus:ring-2 focus:ring-red-500/10 disabled:cursor-not-allowed disabled:opacity-50";
+  "w-full rounded-xl border border-white/15 " +
+  "bg-[#222226] px-4 py-3 text-sm text-white " +
+  "outline-none transition placeholder:text-zinc-500 " +
+  "focus:border-red-500 focus:ring-2 focus:ring-red-500/10 " +
+  "disabled:cursor-not-allowed disabled:opacity-50";
+
+// ==========================================
+// COMMON DATABASE API REQUEST
+// ==========================================
+
+async function fetchRecords<T>(
+  endpoint: string,
+  signal: AbortSignal
+): Promise<T> {
+  const response = await fetch(
+    `${API_BASE_URL}${endpoint}`,
+    {
+      method: "GET",
+      credentials: "include",
+      signal,
+    }
+  );
+
+  if (!response.ok) {
+    const result = await response.json().catch(() => null);
+
+    throw new Error(
+      result?.message ||
+        `Failed to load records (${response.status}).`
+    );
+  }
+
+  return response.json() as Promise<T>;
+}
+
+// ==========================================
+// ADD VEHICLE PAGE
+// ==========================================
 
 export default function AddVehiclePage() {
   const navigate = useNavigate();
@@ -72,43 +127,117 @@ export default function AddVehiclePage() {
   const [form, setForm] =
     useState<VehicleFormData>(initialForm);
 
+  const [consignors, setConsignors] =
+    useState<Consignor[]>([]);
+
   const [yardLocations, setYardLocations] =
     useState<YardLocation[]>([]);
 
-  const [yardLoading, setYardLoading] = useState(true);
-  const [yardError, setYardError] = useState("");
+  const [consignorLoading, setConsignorLoading] =
+    useState(true);
 
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState("");
+  const [yardLoading, setYardLoading] =
+    useState(true);
 
-  // LOAD YARD LOCATIONS FROM MYSQL
+  const [consignorError, setConsignorError] =
+    useState("");
+
+  const [yardError, setYardError] =
+    useState("");
+
+  const [loading, setLoading] =
+    useState(false);
+
+  const [error, setError] =
+    useState("");
+
+  const [reloadKey, setReloadKey] =
+    useState(0);
+
+  // ==========================================
+  // LOAD REAL CONSIGNORS & YARD LOCATIONS
+  // ==========================================
+
   useEffect(() => {
     const controller = new AbortController();
+
+    async function loadConsignors() {
+      try {
+        setConsignorLoading(true);
+        setConsignorError("");
+
+        const data = await fetchRecords<Consignor[]>(
+          "/api/consignors",
+          controller.signal
+        );
+
+        if (!Array.isArray(data)) {
+          throw new Error("Invalid consignor response.");
+        }
+
+        if (!controller.signal.aborted) {
+          setConsignors(data);
+
+          setForm((previous) => ({
+            ...previous,
+            consignorId: data.some(
+              (item) =>
+                item.consignorId ===
+                Number(previous.consignorId)
+            )
+              ? previous.consignorId
+              : "",
+          }));
+        }
+      } catch (err: unknown) {
+        if (controller.signal.aborted) return;
+
+        setConsignors([]);
+
+        setConsignorError(
+          err instanceof Error
+            ? err.message
+            : "Unable to load consignors."
+        );
+      } finally {
+        if (!controller.signal.aborted) {
+          setConsignorLoading(false);
+        }
+      }
+    }
 
     async function loadYardLocations() {
       try {
         setYardLoading(true);
         setYardError("");
 
-        const response = await fetch(
-          `${API_BASE_URL}/api/yard-locations`,
-          { signal: controller.signal }
+        const data = await fetchRecords<YardLocation[]>(
+          "/api/yard-locations",
+          controller.signal
         );
 
-        if (!response.ok) {
-          throw new Error(
-            "Failed to load yard locations."
-          );
+        if (!Array.isArray(data)) {
+          throw new Error("Invalid yard location response.");
         }
-
-        const data: YardLocation[] =
-          await response.json();
 
         if (!controller.signal.aborted) {
           setYardLocations(data);
+
+          setForm((previous) => ({
+            ...previous,
+            yardLocationId: data.some(
+              (item) =>
+                item.yardLocationId ===
+                Number(previous.yardLocationId)
+            )
+              ? previous.yardLocationId
+              : "",
+          }));
         }
-      } catch (err) {
+      } catch (err: unknown) {
         if (controller.signal.aborted) return;
+
+        setYardLocations([]);
 
         setYardError(
           err instanceof Error
@@ -122,68 +251,127 @@ export default function AddVehiclePage() {
       }
     }
 
+    void loadConsignors();
     void loadYardLocations();
 
     return () => controller.abort();
-  }, []);
+  }, [reloadKey]);
 
-  // HANDLE INPUT CHANGES
-  const handleChange = (
+  // ==========================================
+  // HANDLE FORM CHANGES
+  // ==========================================
+
+  function handleChange(
     event: ChangeEvent<
       HTMLInputElement |
       HTMLSelectElement |
       HTMLTextAreaElement
     >
-  ) => {
+  ) {
     const { name, value } = event.target;
 
     setForm((previous) => ({
       ...previous,
       [name]: value,
     }));
-  };
-
-  // SAVE VEHICLE TO DATABASE
-  const handleSubmit = async (
-    event: FormEvent<HTMLFormElement>
-  ) => {
-    event.preventDefault();
-    if (loading) return;
 
     setError("");
+  }
 
-    const consignorId = Number(form.consignorId);
-    const yardLocationId = Number(form.yardLocationId);
-    const manufactureYear = Number(form.manufactureYear);
+  // ==========================================
+  // SELECTED RECORDS
+  // ==========================================
+
+  const selectedConsignor = consignors.find(
+    (item) =>
+      item.consignorId === Number(form.consignorId)
+  );
+
+  const selectedYard = yardLocations.find(
+    (item) =>
+      item.yardLocationId === Number(form.yardLocationId)
+  );
+
+  // ==========================================
+  // SAVE VEHICLE TO MYSQL
+  // ==========================================
+
+  async function handleSubmit(
+    event: FormEvent<HTMLFormElement>
+  ) {
+    event.preventDefault();
 
     if (
-      !Number.isInteger(consignorId) ||
-      consignorId <= 0
+      loading ||
+      consignorLoading ||
+      yardLoading
     ) {
-      setError("Please enter a valid Consignor ID.");
       return;
     }
 
+    setError("");
+
+    const consignorId =
+      Number(form.consignorId);
+
+    const yardLocationId =
+      Number(form.yardLocationId);
+
+    const manufactureYear =
+      Number(form.manufactureYear);
+
+    // Validate consignor against real database records
+
+    const consignorExists = consignors.some(
+      (item) => item.consignorId === consignorId
+    );
+
+    if (
+      !Number.isInteger(consignorId) ||
+      consignorId <= 0 ||
+      !consignorExists
+    ) {
+      setError(
+        "Please select a valid consignor from the list."
+      );
+
+      return;
+    }
+
+    // Validate yard against real database records
+
     const yardExists = yardLocations.some(
-      (yard) => yard.yardLocationId === yardLocationId
+      (item) => item.yardLocationId === yardLocationId
     );
 
     if (
       !Number.isInteger(yardLocationId) ||
+      yardLocationId <= 0 ||
       !yardExists
     ) {
-      setError("Please select a valid Yard Location.");
+      setError(
+        "Please select a valid yard location."
+      );
+
       return;
     }
+
+    // Validate manufacture year
 
     if (
       !Number.isInteger(manufactureYear) ||
       manufactureYear < 1886 ||
-      manufactureYear > new Date().getFullYear() + 1
+      manufactureYear >
+        new Date().getFullYear() + 1
     ) {
-      setError("Please enter a valid manufacture year.");
+      setError(
+        "Please enter a valid manufacture year."
+      );
+
       return;
     }
+
+    // Validate mileage
 
     const mileageKm =
       form.mileageKm.trim() === ""
@@ -202,38 +390,73 @@ export default function AddVehiclePage() {
       return;
     }
 
+    // Validate required vehicle fields
+
     if (
       !form.chassisNumber.trim() ||
       !form.make.trim() ||
       !form.model.trim()
     ) {
-      setError("Please complete all required fields.");
+      setError(
+        "Please complete all required vehicle fields."
+      );
+
       return;
     }
+
+    if (
+      form.chassisNumber.trim().length > 50 ||
+      form.make.trim().length > 50 ||
+      form.model.trim().length > 50
+    ) {
+      setError(
+        "Chassis number, brand and model must not exceed 50 characters."
+      );
+
+      return;
+    }
+
+    // Build API request
 
     const request: VehicleRequest = {
       consignorId,
       yardLocationId,
 
       registrationNumber:
-        form.registrationNumber.trim() || null,
+        form.registrationNumber.trim().toUpperCase() ||
+        null,
 
-      chassisNumber: form.chassisNumber.trim(),
-      make: form.make.trim(),
-      model: form.model.trim(),
+      chassisNumber:
+        form.chassisNumber.trim().toUpperCase(),
+
+      make:
+        form.make.trim(),
+
+      model:
+        form.model.trim(),
+
       manufactureYear,
+
       mileageKm,
 
-      colour: form.colour.trim() || null,
-      fuelType: form.fuelType || null,
-      transmission: form.transmission || null,
-      description: form.description.trim() || null,
+      colour:
+        form.colour.trim() || null,
+
+      fuelType:
+        form.fuelType || null,
+
+      transmission:
+        form.transmission || null,
+
+      description:
+        form.description.trim() || null,
     };
 
     try {
       setLoading(true);
 
-      const response = await createVehicle(request);
+      const response =
+        await createVehicle(request);
 
       navigate("/vehicles/manage", {
         replace: true,
@@ -242,7 +465,7 @@ export default function AddVehiclePage() {
             `Vehicle #${response.vehicleId} created successfully.`,
         },
       });
-    } catch (err) {
+    } catch (err: unknown) {
       setError(
         err instanceof Error
           ? err.message
@@ -251,22 +474,30 @@ export default function AddVehiclePage() {
     } finally {
       setLoading(false);
     }
-  };
+  }
+
+  // ==========================================
+  // PAGE UI
+  // ==========================================
 
   return (
     <main className="min-h-screen bg-[#0b0b0d] px-5 py-12 text-white">
+
       <div className="mx-auto max-w-5xl">
 
         {/* BACK BUTTON */}
+
         <Link
           to="/vehicles/manage"
           className="mb-8 inline-flex items-center gap-2 text-zinc-400 transition hover:text-red-400"
         >
           <ArrowLeft size={18} />
+
           Back to Vehicle Management
         </Link>
 
         {/* PAGE HEADER */}
+
         <div className="mb-10 flex items-center gap-4">
 
           <div className="rounded-xl bg-red-600/10 p-4 text-red-500">
@@ -274,6 +505,7 @@ export default function AddVehiclePage() {
           </div>
 
           <div>
+
             <p className="text-xs font-bold uppercase tracking-[0.25em] text-red-500">
               Schokman &amp; Samerawickreme
             </p>
@@ -285,62 +517,177 @@ export default function AddVehiclePage() {
             <p className="mt-2 text-sm text-zinc-400">
               Register vehicles directly into the auction database.
             </p>
+
           </div>
+
         </div>
 
         {/* INFORMATION */}
+
         <div className="mb-8 flex items-start gap-3 rounded-xl border border-blue-500/20 bg-blue-500/10 p-4">
+
           <Info
             size={20}
             className="mt-0.5 shrink-0 text-blue-400"
           />
 
           <div>
+
             <p className="text-sm font-semibold text-blue-300">
               Vehicle Registration Information
             </p>
 
             <p className="mt-1 text-xs leading-6 text-zinc-400">
-              Select the vehicle storage location from the
-              database. A valid consignor must already exist.
-              Vehicle images and auction pricing are managed
-              separately.
+              Select a registered consignor and a yard
+              location directly from the database.
+              Vehicle images and auction pricing are
+              managed separately.
             </p>
+
           </div>
+
         </div>
 
-        {/* VEHICLE REGISTRATION FORM */}
+        {/* VEHICLE FORM */}
+
         <form
           onSubmit={handleSubmit}
           className="space-y-9 rounded-2xl border border-white/10 bg-[#171719] p-6 shadow-xl md:p-10"
         >
 
           {/* OWNERSHIP & LOCATION */}
+
           <section>
-            <h2 className="mb-6 border-b border-white/10 pb-4 text-xl font-semibold">
-              Ownership &amp; Location
-            </h2>
+
+            <div className="mb-6 flex flex-wrap items-center justify-between gap-3 border-b border-white/10 pb-4">
+
+              <h2 className="text-xl font-semibold">
+                Ownership &amp; Location
+              </h2>
+
+              <button
+                type="button"
+                disabled={
+                  consignorLoading ||
+                  yardLoading ||
+                  loading
+                }
+                onClick={() =>
+                  setReloadKey((previous) => previous + 1)
+                }
+                className="text-xs text-red-400 hover:underline disabled:opacity-50"
+              >
+                Refresh Database Records
+              </button>
+
+            </div>
 
             <div className="grid gap-6 md:grid-cols-2">
 
-              {/* CONSIGNOR */}
-              <Field label="Consignor ID" required>
-                <input
-                  required
-                  type="number"
-                  min="1"
-                  step="1"
-                  name="consignorId"
-                  value={form.consignorId}
-                  onChange={handleChange}
-                  placeholder="Enter Consignor ID"
-                  className={inputClass}
-                />
+              {/* CONSIGNOR DROPDOWN */}
+
+              <Field label="Consignor" required>
+
+                <div className="relative">
+
+                  <Users
+                    size={17}
+                    className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-red-500"
+                  />
+
+                  <select
+                    required
+                    name="consignorId"
+                    value={form.consignorId}
+                    onChange={handleChange}
+                    disabled={
+                      loading ||
+                      consignorLoading ||
+                      consignors.length === 0
+                    }
+                    className={`${inputClass} pl-10`}
+                  >
+
+                    <option value="">
+
+                      {consignorLoading
+                        ? "Loading consignors..."
+                        : consignors.length === 0
+                        ? "No consignors available"
+                        : "Select Consignor"}
+
+                    </option>
+
+                    {consignors.map((item) => (
+
+                      <option
+                        key={item.consignorId}
+                        value={String(item.consignorId)}
+                      >
+
+                        #{item.consignorId} — {item.name}
+
+                      </option>
+
+                    ))}
+
+                  </select>
+
+                </div>
+
+                {consignorError && (
+
+                  <p
+                    role="alert"
+                    className="mt-2 text-xs text-red-400"
+                  >
+                    {consignorError}
+                  </p>
+
+                )}
+
+                {!consignorLoading &&
+                  !consignorError &&
+                  consignors.length === 0 && (
+
+                    <p className="mt-2 text-xs text-yellow-400">
+                      Register a consignor before adding a vehicle.
+                    </p>
+
+                  )}
+
+                {selectedConsignor && (
+
+                  <div className="mt-3 rounded-lg border border-green-500/20 bg-green-500/5 p-3">
+
+                    <p className="text-sm font-medium text-green-400">
+                      {selectedConsignor.name}
+                    </p>
+
+                    <p className="mt-1 text-xs text-zinc-400">
+                      Consignor ID: {selectedConsignor.consignorId}
+                    </p>
+
+                    {selectedConsignor.phone && (
+
+                      <p className="mt-1 text-xs text-zinc-400">
+                        Phone: {selectedConsignor.phone}
+                      </p>
+
+                    )}
+
+                  </div>
+
+                )}
+
               </Field>
 
               {/* YARD LOCATION DROPDOWN */}
+
               <Field label="Yard Location" required>
+
                 <div className="relative">
+
                   <MapPin
                     size={17}
                     className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-red-500"
@@ -352,47 +699,99 @@ export default function AddVehiclePage() {
                     value={form.yardLocationId}
                     onChange={handleChange}
                     disabled={
+                      loading ||
                       yardLoading ||
                       yardLocations.length === 0
                     }
                     className={`${inputClass} pl-10`}
                   >
+
                     <option value="">
+
                       {yardLoading
                         ? "Loading locations..."
                         : yardLocations.length === 0
                         ? "No locations available"
                         : "Select Yard Location"}
+
                     </option>
 
                     {yardLocations.map((yard) => (
+
                       <option
                         key={yard.yardLocationId}
-                        value={yard.yardLocationId}
+                        value={String(yard.yardLocationId)}
                       >
+
                         {yard.locationName}
+
                         {yard.address
                           ? ` — ${yard.address}`
                           : ""}
+
                       </option>
+
                     ))}
+
                   </select>
+
                 </div>
 
                 {yardError && (
+
                   <p
                     role="alert"
                     className="mt-2 text-xs text-red-400"
                   >
                     {yardError}
                   </p>
+
                 )}
+
+                {!yardLoading &&
+                  !yardError &&
+                  yardLocations.length === 0 && (
+
+                    <p className="mt-2 text-xs text-yellow-400">
+                      Create a yard location before adding a vehicle.
+                    </p>
+
+                  )}
+
+                {selectedYard && (
+
+                  <div className="mt-3 rounded-lg border border-green-500/20 bg-green-500/5 p-3">
+
+                    <p className="text-sm font-medium text-green-400">
+                      {selectedYard.locationName}
+                    </p>
+
+                    <p className="mt-1 text-xs text-zinc-400">
+                      Yard ID: {selectedYard.yardLocationId}
+                    </p>
+
+                    {selectedYard.address && (
+
+                      <p className="mt-1 text-xs text-zinc-400">
+                        {selectedYard.address}
+                      </p>
+
+                    )}
+
+                  </div>
+
+                )}
+
               </Field>
+
             </div>
+
           </section>
 
           {/* VEHICLE IDENTIFICATION */}
+
           <section>
+
             <h2 className="mb-6 border-b border-white/10 pb-4 text-xl font-semibold">
               Vehicle Identification
             </h2>
@@ -400,6 +799,7 @@ export default function AddVehiclePage() {
             <div className="grid gap-6 md:grid-cols-2">
 
               <Field label="Registration Number">
+
                 <input
                   name="registrationNumber"
                   maxLength={30}
@@ -408,9 +808,11 @@ export default function AddVehiclePage() {
                   placeholder="WP CAB-1234"
                   className={inputClass}
                 />
+
               </Field>
 
               <Field label="Chassis Number" required>
+
                 <input
                   required
                   name="chassisNumber"
@@ -420,19 +822,27 @@ export default function AddVehiclePage() {
                   placeholder="Enter unique chassis number"
                   className={inputClass}
                 />
+
               </Field>
+
             </div>
+
           </section>
 
-          {/* BASIC VEHICLE DETAILS */}
+          {/* BASIC VEHICLE INFORMATION */}
+
           <section>
+
             <h2 className="mb-6 border-b border-white/10 pb-4 text-xl font-semibold">
               Basic Vehicle Information
             </h2>
 
             <div className="grid gap-6 md:grid-cols-2">
 
+              {/* BRAND */}
+
               <Field label="Vehicle Brand" required>
+
                 <input
                   required
                   name="make"
@@ -442,9 +852,13 @@ export default function AddVehiclePage() {
                   placeholder="Toyota"
                   className={inputClass}
                 />
+
               </Field>
 
+              {/* MODEL */}
+
               <Field label="Vehicle Model" required>
+
                 <input
                   required
                   name="model"
@@ -454,37 +868,50 @@ export default function AddVehiclePage() {
                   placeholder="Prius"
                   className={inputClass}
                 />
+
               </Field>
 
+              {/* YEAR */}
+
               <Field label="Manufacture Year" required>
+
                 <input
                   required
                   type="number"
                   name="manufactureYear"
-                  min="1886"
+                  min={1886}
                   max={new Date().getFullYear() + 1}
-                  step="1"
+                  step={1}
                   value={form.manufactureYear}
                   onChange={handleChange}
                   placeholder="2020"
                   className={inputClass}
                 />
+
               </Field>
 
+              {/* MILEAGE */}
+
               <Field label="Mileage (km)">
+
                 <input
                   type="number"
                   name="mileageKm"
-                  min="0"
-                  step="1"
+                  min={0}
+                  max={2147483647}
+                  step={1}
                   value={form.mileageKm}
                   onChange={handleChange}
                   placeholder="45000"
                   className={inputClass}
                 />
+
               </Field>
 
+              {/* COLOUR */}
+
               <Field label="Colour">
+
                 <input
                   name="colour"
                   maxLength={30}
@@ -493,50 +920,97 @@ export default function AddVehiclePage() {
                   placeholder="White"
                   className={inputClass}
                 />
+
               </Field>
 
+              {/* FUEL TYPE */}
+
               <Field label="Fuel Type">
+
                 <select
                   name="fuelType"
                   value={form.fuelType}
                   onChange={handleChange}
                   className={inputClass}
                 >
-                  <option value="">Select Fuel Type</option>
-                  <option value="Petrol">Petrol</option>
-                  <option value="Diesel">Diesel</option>
-                  <option value="Hybrid">Hybrid</option>
-                  <option value="Electric">Electric</option>
-                  <option value="Other">Other</option>
+
+                  <option value="">
+                    Select Fuel Type
+                  </option>
+
+                  <option value="Petrol">
+                    Petrol
+                  </option>
+
+                  <option value="Diesel">
+                    Diesel
+                  </option>
+
+                  <option value="Hybrid">
+                    Hybrid
+                  </option>
+
+                  <option value="Electric">
+                    Electric
+                  </option>
+
+                  <option value="Other">
+                    Other
+                  </option>
+
                 </select>
+
               </Field>
 
+              {/* TRANSMISSION */}
+
               <Field label="Transmission">
+
                 <select
                   name="transmission"
                   value={form.transmission}
                   onChange={handleChange}
                   className={inputClass}
                 >
-                  <option value="">Select Transmission</option>
-                  <option value="Automatic">Automatic</option>
-                  <option value="Manual">Manual</option>
-                  <option value="CVT">CVT</option>
+
+                  <option value="">
+                    Select Transmission
+                  </option>
+
+                  <option value="Automatic">
+                    Automatic
+                  </option>
+
+                  <option value="Manual">
+                    Manual
+                  </option>
+
+                  <option value="CVT">
+                    CVT
+                  </option>
+
                   <option value="Semi-Automatic">
                     Semi-Automatic
                   </option>
+
                 </select>
+
               </Field>
+
             </div>
+
           </section>
 
           {/* DESCRIPTION */}
+
           <section>
+
             <h2 className="mb-6 border-b border-white/10 pb-4 text-xl font-semibold">
               Additional Information
             </h2>
 
             <Field label="Vehicle Description">
+
               <textarea
                 name="description"
                 value={form.description}
@@ -545,25 +1019,35 @@ export default function AddVehiclePage() {
                 placeholder="Describe the vehicle condition and features..."
                 className={inputClass}
               />
+
             </Field>
+
           </section>
 
           {/* ERROR MESSAGE */}
+
           {error && (
+
             <div
               role="alert"
               className="flex items-start gap-3 rounded-xl border border-red-500/30 bg-red-500/10 p-4 text-sm text-red-300"
             >
+
               <AlertCircle
                 size={19}
                 className="shrink-0"
               />
+
               {error}
+
             </div>
+
           )}
 
           {/* ACTION BUTTONS */}
+
           <div className="flex flex-wrap justify-end gap-4 border-t border-white/10 pt-6">
+
             <Link
               to="/vehicles/manage"
               className="rounded-lg border border-white/20 px-6 py-3 text-zinc-300 transition hover:bg-white/10"
@@ -575,54 +1059,83 @@ export default function AddVehiclePage() {
               type="submit"
               disabled={
                 loading ||
+                consignorLoading ||
                 yardLoading ||
-                yardLocations.length === 0
+                consignors.length === 0 ||
+                yardLocations.length === 0 ||
+                !selectedConsignor ||
+                !selectedYard
               }
               className="inline-flex items-center gap-2 rounded-lg bg-red-600 px-7 py-3 font-semibold text-white transition hover:bg-red-700 disabled:cursor-not-allowed disabled:opacity-60"
             >
+
               {loading ? (
+
                 <>
+
                   <Loader2
                     size={18}
                     className="animate-spin"
                   />
+
                   Saving Vehicle...
+
                 </>
+
               ) : (
+
                 <>
+
                   <Save size={18} />
+
                   Register Vehicle
+
                 </>
+
               )}
+
             </button>
+
           </div>
+
         </form>
+
       </div>
+
     </main>
   );
 }
 
+// ==========================================
 // REUSABLE FORM FIELD
+// ==========================================
+
 function Field({
   label,
   children,
   required = false,
 }: {
   label: string;
-  children: React.ReactNode;
+  children: ReactNode;
   required?: boolean;
 }) {
   return (
     <label className="block">
+
       <span className="mb-2 block text-sm font-medium text-zinc-300">
+
         {label}
 
         {required && (
-          <span className="ml-1 text-red-500">*</span>
+          <span className="ml-1 text-red-500">
+            *
+          </span>
         )}
+
       </span>
 
       {children}
+
     </label>
   );
 }

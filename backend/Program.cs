@@ -1,19 +1,11 @@
-
 using Microsoft.AspNetCore.Authentication.Cookies;
 using VehicleAuction.Api.Repositories;
 using VehicleAuction.Api.Services;
 
 var builder = WebApplication.CreateBuilder(args);
 
-// ==========================================
-// REGISTER CONTROLLERS
-// ==========================================
-
+// Controllers
 builder.Services.AddControllers();
-
-// ==========================================
-// REGISTER REPOSITORIES AND SERVICES
-// ==========================================
 
 // Auction Management
 builder.Services.AddScoped<AuctionRepository>();
@@ -23,23 +15,24 @@ builder.Services.AddScoped<AuctionService>();
 builder.Services.AddScoped<VehicleRepository>();
 builder.Services.AddScoped<VehiclePhotoRepository>();
 
-// Automated Database Migration
+// Bidding Management
+builder.Services.AddScoped<BidRepository>();
+builder.Services.AddScoped<BidService>();
+
+// Lot Management
+builder.Services.AddScoped<LotRepository>();
+builder.Services.AddScoped<LotService>();
+
+// Registration Management
+builder.Services.AddScoped<RegistrationRepository>();
+builder.Services.AddScoped<RegistrationService>();
+
+// Database Migrations
 builder.Services.AddScoped<DatabaseMigrationService>();
 
 // ==========================================
-// AUTHENTICATION CONFIGURATION
+// COOKIE AUTHENTICATION
 // ==========================================
-
-builder.Services.AddControllers();
-builder.Services.AddScoped<VehicleAuction.Api.Repositories.AuctionRepository>();
-builder.Services.AddScoped<VehicleAuction.Api.Services.AuctionService>();
-builder.Services.AddScoped<BidRepository>();
-builder.Services.AddScoped<VehicleAuction.Api.Services.BidService>();
-builder.Services.AddScoped<LotRepository>();
-builder.Services.AddScoped<VehicleAuction.Api.Services.LotService>();
-builder.Services.AddScoped<RegistrationRepository>();
-builder.Services.AddScoped<VehicleAuction.Api.Services.RegistrationService>();
-
 
 builder.Services.AddAuthentication(
     CookieAuthenticationDefaults.AuthenticationScheme
@@ -48,6 +41,11 @@ builder.Services.AddAuthentication(
 {
     options.Cookie.HttpOnly = true;
     options.Cookie.SameSite = SameSiteMode.Lax;
+
+    options.Cookie.SecurePolicy =
+        builder.Environment.IsDevelopment()
+            ? CookieSecurePolicy.SameAsRequest
+            : CookieSecurePolicy.Always;
 
     options.Events.OnRedirectToLogin = context =>
     {
@@ -62,49 +60,61 @@ builder.Services.AddAuthentication(
     };
 });
 
-builder.Services.AddAuthorization();
-
 // ==========================================
-// REACT FRONTEND CORS
+// VEHICLE MANAGEMENT DEMO MODE
 // ==========================================
 
+var vehicleDemoMode =
+    builder.Environment.IsDevelopment() &&
+    builder.Configuration.GetValue<bool>(
+        "VehicleManagement:DemoMode");
 
-builder.Services.AddScoped<
-    VehicleAuction.Api.Services.DatabaseMigrationService>();
+builder.Services.AddAuthorization(options =>
+{
+    options.AddPolicy("VehicleManagement", policy =>
+    {
+        if (vehicleDemoMode)
+        {
+            policy.RequireAssertion(context => true);
+        }
+        else
+        {
+            policy.RequireAuthenticatedUser();
+            policy.RequireRole("Admin");
+        }
+    });
+});
 
+// ==========================================
+// CORS CONFIGURATION
+// ==========================================
 
-builder.Services.AddScoped<VehicleRepository>();
-
+var allowedOrigins = new[]
+{
+    "http://localhost:5173",
+    "http://127.0.0.1:5173"
+};
 
 builder.Services.AddCors(options =>
 {
     options.AddPolicy("ReactFrontend", policy =>
-        policy.WithOrigins("http://localhost:5173")
-              .AllowAnyHeader()
-              .AllowAnyMethod()
-              .AllowCredentials());
+    {
+        policy
+            .WithOrigins(allowedOrigins)
+            .AllowAnyHeader()
+            .AllowAnyMethod()
+            .AllowCredentials();
+    });
 });
 
-// ==========================================
-// BUILD APPLICATION
-// ==========================================
+// Build Application
 
 var app = builder.Build();
 
 // ==========================================
-// AUTOMATED DATABASE MIGRATION
+// GLOBAL EXCEPTION HANDLING
 // ==========================================
 
-// Run migrations only in Development and
-// only when explicitly enabled for local testing.
-
-if (app.Environment.IsDevelopment() &&
-    app.Configuration.GetValue<bool>(
-        "DatabaseMigrations:RunOnStartup"))
-
-
-
-// Global exception handling
 if (!app.Environment.IsDevelopment())
 {
     app.UseExceptionHandler(errorApp =>
@@ -115,68 +125,138 @@ if (!app.Environment.IsDevelopment())
                 .GetRequiredService<ILogger<Program>>();
 
             var exceptionFeature =
-                context.Features.Get<Microsoft.AspNetCore.Diagnostics.IExceptionHandlerPathFeature>();
-
-            var exception = exceptionFeature?.Error;
+                context.Features.Get<
+                    Microsoft.AspNetCore.Diagnostics
+                    .IExceptionHandlerPathFeature>();
 
             logger.LogError(
-                exception,
-                "An unexpected error occurred while processing {Path}",
+                exceptionFeature?.Error,
+                "Unexpected error at {Path}",
                 context.Request.Path);
 
-            context.Response.StatusCode =
-                StatusCodes.Status500InternalServerError;
-
-            context.Response.ContentType = "application/json";
+            context.Response.StatusCode = 500;
 
             await context.Response.WriteAsJsonAsync(new
             {
-                message = "An unexpected server error occurred. Please try again later."
+                message = "An unexpected server error occurred."
             });
         });
     });
 }
 
+// ==========================================
+// DATABASE MIGRATIONS
+// ==========================================
 
-// Run database migrations only in Development
-if (app.Environment.IsDevelopment())
+if (app.Environment.IsDevelopment() &&
+    app.Configuration.GetValue<bool>(
+        "DatabaseMigrations:RunOnStartup"))
 {
     using var scope = app.Services.CreateScope();
 
     var migrationService = scope.ServiceProvider
         .GetRequiredService<DatabaseMigrationService>();
 
-    // Step 1: Detect available SQL migration files
     migrationService.CheckMigrationFiles();
 
-    // Step 2: Execute pending SQL migrations
     await migrationService.ApplyMigrationsAsync();
 
     Console.WriteLine(
         "[SUCCESS] Automatic database migration completed.");
+}
+else
+{
+    Console.WriteLine(
+        "[INFO] Automatic database migrations disabled.");
 }
 
 // ==========================================
 // APPLICATION MIDDLEWARE
 // ==========================================
 
-// Enable CORS
+app.UseRouting();
+
 app.UseCors("ReactFrontend");
 
-// Enable Authentication
 app.UseAuthentication();
 
-// Enable Authorization
 app.UseAuthorization();
 
 // ==========================================
-// MAP API CONTROLLERS
+// VEHICLE MODULE REQUEST PROTECTION
+// ==========================================
+
+app.Use(async (context, next) =>
+{
+    var request = context.Request;
+
+    var isVehicleModule =
+        request.Path.StartsWithSegments("/api/vehicles") ||
+        request.Path.StartsWithSegments("/api/consignors") ||
+        request.Path.StartsWithSegments("/api/yard-locations") ||
+        request.Path.StartsWithSegments("/api/vehicle-reports");
+
+    // Demo access is restricted to the local computer.
+    if (vehicleDemoMode && isVehicleModule)
+    {
+        var remoteIp = context.Connection.RemoteIpAddress;
+
+        if (remoteIp?.IsIPv4MappedToIPv6 == true)
+        {
+            remoteIp = remoteIp.MapToIPv4();
+        }
+
+        if (remoteIp == null ||
+            !System.Net.IPAddress.IsLoopback(remoteIp))
+        {
+            context.Response.StatusCode = 403;
+
+            await context.Response.WriteAsJsonAsync(new
+            {
+                message = "Vehicle demo access is local only."
+            });
+
+            return;
+        }
+    }
+
+    var isWriteRequest =
+        HttpMethods.IsPost(request.Method) ||
+        HttpMethods.IsPut(request.Method) ||
+        HttpMethods.IsPatch(request.Method) ||
+        HttpMethods.IsDelete(request.Method);
+
+    if (isVehicleModule && isWriteRequest)
+    {
+        var origin =
+            request.Headers["Origin"].ToString();
+
+        if (!allowedOrigins.Contains(
+            origin,
+            StringComparer.OrdinalIgnoreCase))
+        {
+            context.Response.StatusCode = 403;
+
+            await context.Response.WriteAsJsonAsync(new
+            {
+                message = "Request origin is not allowed."
+            });
+
+            return;
+        }
+    }
+
+    await next();
+});
+
+// ==========================================
+// API CONTROLLERS
 // ==========================================
 
 app.MapControllers();
 
 // ==========================================
-// API HEALTH CHECK
+// HEALTH CHECK
 // ==========================================
 
 app.MapGet("/", () => Results.Ok(new
@@ -185,7 +265,28 @@ app.MapGet("/", () => Results.Ok(new
 }));
 
 // ==========================================
-// START APPLICATION
+// STARTUP INFORMATION
 // ==========================================
+
+Console.WriteLine(
+    "==========================================");
+
+Console.WriteLine(
+    "       AUREUM AUCTIONS BACKEND");
+
+Console.WriteLine(
+    "==========================================");
+
+Console.WriteLine(
+    $"Environment: {app.Environment.EnvironmentName}");
+
+Console.WriteLine(
+    $"Vehicle Demo Mode: {(vehicleDemoMode ? "ENABLED" : "DISABLED")}");
+
+Console.WriteLine(
+    $"Vehicle Authorization: {(vehicleDemoMode ? "LOCAL DEMO" : "ADMIN ONLY")}");
+
+Console.WriteLine(
+    "==========================================");
 
 app.Run();

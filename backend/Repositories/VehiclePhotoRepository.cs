@@ -1,4 +1,3 @@
-
 using MySqlConnector;
 using VehicleAuction.Api.Models;
 
@@ -8,7 +7,8 @@ public class VehiclePhotoRepository
 {
     private readonly string _connectionString;
 
-    public VehiclePhotoRepository(IConfiguration configuration)
+    public VehiclePhotoRepository(
+        IConfiguration configuration)
     {
         _connectionString =
             configuration.GetConnectionString("DefaultConnection")
@@ -16,8 +16,12 @@ public class VehiclePhotoRepository
                 "Database connection string is missing.");
     }
 
-    // GET ALL PHOTOS FOR A VEHICLE
-    public async Task<List<VehiclePhoto>> GetByVehicleIdAsync(int vehicleId)
+    // ==========================================
+    // 01. GET ALL VEHICLE PHOTOS
+    // ==========================================
+
+    public async Task<List<VehiclePhoto>> GetByVehicleIdAsync(
+        int vehicleId)
     {
         var photos = new List<VehiclePhoto>();
 
@@ -27,34 +31,59 @@ public class VehiclePhotoRepository
         await connection.OpenAsync();
 
         const string sql = """
-            SELECT photo_id, vehicle_id, photo_url,
-                   is_cover, display_order
-            FROM vehicle_photos
+            SELECT
+                photo_id,
+                vehicle_id,
+                photo_url,
+                is_cover,
+                display_order
+            FROM vw_pair2_vehicle_gallery
             WHERE vehicle_id = @VehicleId
-            ORDER BY is_cover DESC, display_order ASC, photo_id ASC;
+              AND photo_id IS NOT NULL
+            ORDER BY
+                is_cover DESC,
+                display_order ASC,
+                photo_id ASC;
             """;
 
-        await using var command = new MySqlCommand(sql, connection);
-        command.Parameters.AddWithValue("@VehicleId", vehicleId);
+        await using var command =
+            new MySqlCommand(sql, connection);
 
-        await using var reader = await command.ExecuteReaderAsync();
+        command.Parameters.AddWithValue(
+            "@VehicleId", vehicleId);
+
+        await using var reader =
+            await command.ExecuteReaderAsync();
 
         while (await reader.ReadAsync())
         {
             photos.Add(new VehiclePhoto
             {
-                PhotoId = reader.GetInt32("photo_id"),
-                VehicleId = reader.GetInt32("vehicle_id"),
-                PhotoUrl = reader.GetString("photo_url"),
-                IsCover = reader.GetBoolean("is_cover"),
-                DisplayOrder = reader.GetInt32("display_order")
+                PhotoId =
+                    reader.GetInt32("photo_id"),
+
+                VehicleId =
+                    reader.GetInt32("vehicle_id"),
+
+                PhotoUrl =
+                    reader.GetString("photo_url"),
+
+                IsCover =
+                    reader.GetBoolean("is_cover"),
+
+                DisplayOrder =
+                    reader.GetInt32("display_order")
             });
         }
 
         return photos;
     }
 
-    // ADD PHOTO URL TO VEHICLE
+    // ==========================================
+    // 02. ADD VEHICLE PHOTO
+    // STORED PROCEDURE
+    // ==========================================
+
     public async Task<int> AddAsync(
         int vehicleId,
         string photoUrl,
@@ -66,117 +95,93 @@ public class VehiclePhotoRepository
 
         await connection.OpenAsync();
 
-        await using var transaction =
-            await connection.BeginTransactionAsync();
-
-        if (isCover)
-        {
-            const string resetCoverSql = """
-                UPDATE vehicle_photos
-                SET is_cover = FALSE
-                WHERE vehicle_id = @VehicleId;
-                """;
-
-            await using var resetCommand =
-                new MySqlCommand(resetCoverSql, connection, transaction);
-
-            resetCommand.Parameters.AddWithValue("@VehicleId", vehicleId);
-
-            await resetCommand.ExecuteNonQueryAsync();
-        }
-
-        const string insertSql = """
-            INSERT INTO vehicle_photos
-                (vehicle_id, photo_url, is_cover, display_order)
-            VALUES
-                (@VehicleId, @PhotoUrl, @IsCover, @DisplayOrder);
+        const string sql = """
+            CALL sp_pair2_add_photo(
+                @VehicleId,
+                @PhotoUrl,
+                @IsCover,
+                @DisplayOrder
+            );
             """;
 
         await using var command =
-            new MySqlCommand(insertSql, connection, transaction);
+            new MySqlCommand(sql, connection);
 
-        command.Parameters.AddWithValue("@VehicleId", vehicleId);
-        command.Parameters.AddWithValue("@PhotoUrl", photoUrl);
-        command.Parameters.AddWithValue("@IsCover", isCover);
-        command.Parameters.AddWithValue("@DisplayOrder", displayOrder);
+        command.Parameters.AddWithValue(
+            "@VehicleId", vehicleId);
 
-        await command.ExecuteNonQueryAsync();
+        command.Parameters.AddWithValue(
+            "@PhotoUrl", photoUrl.Trim());
 
-        var photoId = checked((int)command.LastInsertedId);
+        command.Parameters.AddWithValue(
+            "@IsCover", isCover);
 
-        await transaction.CommitAsync();
+        command.Parameters.AddWithValue(
+            "@DisplayOrder", displayOrder);
 
-        return photoId;
+        var result =
+            await command.ExecuteScalarAsync();
+
+        if (result == null || result == DBNull.Value)
+        {
+            throw new InvalidOperationException(
+                "Vehicle photo creation failed.");
+        }
+
+        return Convert.ToInt32(result);
     }
 
-    // SET EXISTING PHOTO AS COVER
-    public async Task<bool> SetCoverAsync(int vehicleId, int photoId)
+    // ==========================================
+    // 03. SET COVER PHOTO
+    // STORED PROCEDURE + TRANSACTION
+    // ==========================================
+
+    public async Task<bool> SetCoverAsync(
+        int vehicleId,
+        int photoId)
     {
         await using var connection =
             new MySqlConnection(_connectionString);
 
         await connection.OpenAsync();
 
-        await using var transaction =
-            await connection.BeginTransactionAsync();
-
-        const string existsSql = """
-            SELECT COUNT(*)
-            FROM vehicle_photos
-            WHERE photo_id = @PhotoId
-              AND vehicle_id = @VehicleId;
+        const string sql = """
+            CALL sp_pair2_set_cover_photo(
+                @VehicleId,
+                @PhotoId
+            );
             """;
 
-        await using var existsCommand =
-            new MySqlCommand(existsSql, connection, transaction);
+        await using var command =
+            new MySqlCommand(sql, connection);
 
-        existsCommand.Parameters.AddWithValue("@PhotoId", photoId);
-        existsCommand.Parameters.AddWithValue("@VehicleId", vehicleId);
+        command.Parameters.AddWithValue(
+            "@VehicleId", vehicleId);
 
-        var exists = Convert.ToInt32(
-            await existsCommand.ExecuteScalarAsync()) > 0;
+        command.Parameters.AddWithValue(
+            "@PhotoId", photoId);
 
-        if (!exists)
+        try
         {
-            await transaction.RollbackAsync();
+            await command.ExecuteNonQueryAsync();
+
+            return true;
+        }
+        catch (MySqlException ex)
+            when (ex.Number == 1644 &&
+                  ex.Message == "Invalid vehicle photo")
+        {
             return false;
         }
-
-        const string resetSql = """
-            UPDATE vehicle_photos
-            SET is_cover = FALSE
-            WHERE vehicle_id = @VehicleId;
-            """;
-
-        await using var resetCommand =
-            new MySqlCommand(resetSql, connection, transaction);
-
-        resetCommand.Parameters.AddWithValue("@VehicleId", vehicleId);
-
-        await resetCommand.ExecuteNonQueryAsync();
-
-        const string setCoverSql = """
-            UPDATE vehicle_photos
-            SET is_cover = TRUE
-            WHERE photo_id = @PhotoId
-              AND vehicle_id = @VehicleId;
-            """;
-
-        await using var coverCommand =
-            new MySqlCommand(setCoverSql, connection, transaction);
-
-        coverCommand.Parameters.AddWithValue("@PhotoId", photoId);
-        coverCommand.Parameters.AddWithValue("@VehicleId", vehicleId);
-
-        await coverCommand.ExecuteNonQueryAsync();
-
-        await transaction.CommitAsync();
-
-        return true;
     }
 
-    // DELETE VEHICLE PHOTO
-    public async Task<bool> DeleteAsync(int vehicleId, int photoId)
+    // ==========================================
+    // 04. DELETE VEHICLE PHOTO
+    // ==========================================
+
+    public async Task<bool> DeleteAsync(
+        int vehicleId,
+        int photoId)
     {
         await using var connection =
             new MySqlConnection(_connectionString);
@@ -192,9 +197,15 @@ public class VehiclePhotoRepository
         await using var command =
             new MySqlCommand(sql, connection);
 
-        command.Parameters.AddWithValue("@PhotoId", photoId);
-        command.Parameters.AddWithValue("@VehicleId", vehicleId);
+        command.Parameters.AddWithValue(
+            "@PhotoId", photoId);
 
-        return await command.ExecuteNonQueryAsync() > 0;
+        command.Parameters.AddWithValue(
+            "@VehicleId", vehicleId);
+
+        var affectedRows =
+            await command.ExecuteNonQueryAsync();
+
+        return affectedRows > 0;
     }
 }

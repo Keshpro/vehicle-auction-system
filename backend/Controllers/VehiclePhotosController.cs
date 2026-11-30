@@ -1,5 +1,5 @@
-
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.Authorization;
 using MySqlConnector;
 using VehicleAuction.Api.Repositories;
 
@@ -17,41 +17,56 @@ public class VehiclePhotosController : ControllerBase
         _repository = repository;
     }
 
-    // GET: api/vehicles/1/photos
+    // GET VEHICLE PHOTOS
+
+    [AllowAnonymous]
     [HttpGet]
     public async Task<IActionResult> GetPhotos(int vehicleId)
     {
         if (vehicleId <= 0)
-            return BadRequest(new { message = "Invalid vehicle ID." });
+            return BadRequest(new
+            {
+                message = "Invalid vehicle ID."
+            });
 
-        var photos = await _repository.GetByVehicleIdAsync(vehicleId);
-
-        return Ok(photos);
+        return Ok(
+            await _repository.GetByVehicleIdAsync(vehicleId));
     }
 
-    // POST: api/vehicles/1/photos
+    // ADD VEHICLE PHOTO
+
+    [Authorize(Policy = "VehicleManagement")]
     [HttpPost]
     public async Task<IActionResult> AddPhoto(
         int vehicleId,
         [FromBody] AddVehiclePhotoRequest request)
     {
         if (vehicleId <= 0)
-            return BadRequest(new { message = "Invalid vehicle ID." });
+            return BadRequest(new
+            {
+                message = "Invalid vehicle ID."
+            });
 
         if (string.IsNullOrWhiteSpace(request.PhotoUrl) ||
-            request.PhotoUrl.Length > 500 ||
-            !Uri.TryCreate(request.PhotoUrl, UriKind.Absolute, out var uri) ||
+            request.PhotoUrl.Trim().Length > 500 ||
+            !Uri.TryCreate(
+                request.PhotoUrl.Trim(),
+                UriKind.Absolute,
+                out var uri) ||
             (uri.Scheme != Uri.UriSchemeHttps &&
              uri.Scheme != Uri.UriSchemeHttp))
         {
             return BadRequest(new
             {
-                message = "A valid HTTP or HTTPS photo URL is required (maximum 500 characters)."
+                message = "A valid HTTP or HTTPS photo URL is required."
             });
         }
 
         if (request.DisplayOrder < 0)
-            return BadRequest(new { message = "Display order cannot be negative." });
+            return BadRequest(new
+            {
+                message = "Display order cannot be negative."
+            });
 
         try
         {
@@ -71,21 +86,40 @@ public class VehiclePhotosController : ControllerBase
                     message = "Vehicle photo added successfully."
                 });
         }
-        catch (MySqlException ex) when (ex.Number == 1452)
+        catch (MySqlException ex)
+            when (ex.Number == 1452 ||
+                  (ex.Number == 1644 &&
+                   ex.Message == "Vehicle not found"))
         {
             return NotFound(new
             {
                 message = "Vehicle does not exist."
             });
         }
+        catch (MySqlException ex)
+            when (ex.Number == 1644)
+        {
+            return BadRequest(new
+            {
+                message = ex.Message
+            });
+        }
     }
 
-    // PUT: api/vehicles/1/photos/5/cover
+    // SET COVER PHOTO
+
+    [Authorize(Policy = "VehicleManagement")]
     [HttpPut("{photoId:int}/cover")]
     public async Task<IActionResult> SetCover(
         int vehicleId,
         int photoId)
     {
+        if (vehicleId <= 0 || photoId <= 0)
+            return BadRequest(new
+            {
+                message = "Invalid vehicle or photo ID."
+            });
+
         var updated = await _repository.SetCoverAsync(
             vehicleId, photoId);
 
@@ -101,12 +135,20 @@ public class VehiclePhotosController : ControllerBase
         });
     }
 
-    // DELETE: api/vehicles/1/photos/5
+    // DELETE VEHICLE PHOTO
+
+    [Authorize(Policy = "VehicleManagement")]
     [HttpDelete("{photoId:int}")]
     public async Task<IActionResult> DeletePhoto(
         int vehicleId,
         int photoId)
     {
+        if (vehicleId <= 0 || photoId <= 0)
+            return BadRequest(new
+            {
+                message = "Invalid vehicle or photo ID."
+            });
+
         var deleted = await _repository.DeleteAsync(
             vehicleId, photoId);
 

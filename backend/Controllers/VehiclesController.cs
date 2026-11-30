@@ -1,5 +1,5 @@
-
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.Authorization;
 using MySqlConnector;
 using VehicleAuction.Api.DTOs;
 using VehicleAuction.Api.Repositories;
@@ -15,24 +15,14 @@ public class VehiclesController : ControllerBase
         _repository = repository;
     }
 
-    // ==========================================
-    // GET ALL VEHICLES
-    // GET: api/vehicles
-    // ==========================================
-
+    [AllowAnonymous]
     [HttpGet]
     public async Task<IActionResult> GetAll()
     {
-        var vehicles = await _repository.GetAllAsync();
-
-        return Ok(vehicles);
+        return Ok(await _repository.GetAllAsync());
     }
 
-    // ==========================================
-    // SEARCH AND FILTER VEHICLES
-    // GET: api/vehicles/search
-    // ==========================================
-
+    [AllowAnonymous]
     [HttpGet("search")]
     public async Task<IActionResult> Search(
         [FromQuery] string? make,
@@ -41,9 +31,7 @@ public class VehiclesController : ControllerBase
         [FromQuery] int? minYear,
         [FromQuery] int? maxYear)
     {
-        // Validate manufacture year range
-        if (minYear.HasValue &&
-            maxYear.HasValue &&
+        if (minYear.HasValue && maxYear.HasValue &&
             minYear.Value > maxYear.Value)
         {
             return BadRequest(new
@@ -52,9 +40,7 @@ public class VehiclesController : ControllerBase
             });
         }
 
-        // Validate year values
-        if ((minYear.HasValue && minYear.Value < 1886) ||
-            (maxYear.HasValue && maxYear.Value < 1886))
+        if (minYear < 1886 || maxYear < 1886)
         {
             return BadRequest(new
             {
@@ -62,47 +48,35 @@ public class VehiclesController : ControllerBase
             });
         }
 
-        var vehicles = await _repository.SearchAsync(
-            make,
-            model,
-            fuelType,
-            minYear,
-            maxYear
-        );
-
-        return Ok(vehicles);
+        return Ok(await _repository.SearchAsync(
+            make, model, fuelType, minYear, maxYear));
     }
 
-    // ==========================================
-    // GET VEHICLE BY ID
-    // GET: api/vehicles/1
-    // ==========================================
-
+    [AllowAnonymous]
     [HttpGet("{id:int}")]
     public async Task<IActionResult> GetById(int id)
     {
         var vehicle = await _repository.GetByIdAsync(id);
 
         if (vehicle == null)
-        {
             return NotFound(new
             {
                 message = "Vehicle not found."
             });
-        }
 
         return Ok(vehicle);
     }
 
-    // ==========================================
-    // CREATE VEHICLE
-    // POST: api/vehicles
-    // ==========================================
-
+    [Authorize(Policy = "VehicleManagement")]
     [HttpPost]
     public async Task<IActionResult> Create(
         [FromBody] VehicleRequestDto request)
     {
+        var error = ValidateVehicle(request);
+
+        if (error != null)
+            return BadRequest(new { message = error });
+
         try
         {
             var vehicleId =
@@ -115,8 +89,7 @@ public class VehiclesController : ControllerBase
                 {
                     vehicleId,
                     message = "Vehicle created successfully."
-                }
-            );
+                });
         }
         catch (MySqlException ex) when (ex.Number == 1062)
         {
@@ -132,31 +105,33 @@ public class VehiclesController : ControllerBase
                 message = "Invalid consignor or yard location."
             });
         }
+        catch (MySqlException ex) when (ex.Number == 1644)
+        {
+            return BadRequest(new { message = ex.Message });
+        }
     }
 
-    // ==========================================
-    // UPDATE VEHICLE
-    // PUT: api/vehicles/1
-    // ==========================================
-
+    [Authorize(Policy = "VehicleManagement")]
     [HttpPut("{id:int}")]
     public async Task<IActionResult> Update(
         int id,
         [FromBody] VehicleRequestDto request)
     {
+        var error = ValidateVehicle(request);
+
+        if (error != null)
+            return BadRequest(new { message = error });
+
         try
         {
-            var vehicle = await _repository.GetByIdAsync(id);
+            var updated =
+                await _repository.UpdateAsync(id, request);
 
-            if (vehicle == null)
-            {
+            if (!updated)
                 return NotFound(new
                 {
                     message = "Vehicle not found."
                 });
-            }
-
-            await _repository.UpdateAsync(id, request);
 
             return Ok(new
             {
@@ -177,13 +152,13 @@ public class VehiclesController : ControllerBase
                 message = "Invalid consignor or yard location."
             });
         }
+        catch (MySqlException ex) when (ex.Number == 1644)
+        {
+            return BadRequest(new { message = ex.Message });
+        }
     }
 
-    // ==========================================
-    // DELETE VEHICLE
-    // DELETE: api/vehicles/1
-    // ==========================================
-
+    [Authorize(Policy = "VehicleManagement")]
     [HttpDelete("{id:int}")]
     public async Task<IActionResult> Delete(int id)
     {
@@ -192,24 +167,63 @@ public class VehiclesController : ControllerBase
             var deleted = await _repository.DeleteAsync(id);
 
             if (!deleted)
-            {
                 return NotFound(new
                 {
                     message = "Vehicle not found."
                 });
-            }
 
             return Ok(new
             {
                 message = "Vehicle deleted successfully."
             });
         }
-        catch (MySqlException ex) when (ex.Number == 1451)
+        catch (MySqlException ex)
+            when (ex.Number == 1451 ||
+                  ex.Number == 1644)
         {
             return Conflict(new
             {
-                message = "Vehicle cannot be deleted because it is linked to an auction or other records."
+                message = "Vehicle cannot be deleted because it is linked to another record."
             });
         }
+    }
+
+    private static string? ValidateVehicle(
+        VehicleRequestDto request)
+    {
+        if (request.ConsignorId <= 0)
+            return "A valid consignor is required.";
+
+        if (request.YardLocationId <= 0)
+            return "A valid yard location is required.";
+
+        if (string.IsNullOrWhiteSpace(request.Make))
+            return "Vehicle make is required.";
+
+        if (string.IsNullOrWhiteSpace(request.Model))
+            return "Vehicle model is required.";
+
+        if (string.IsNullOrWhiteSpace(request.ChassisNumber))
+            return "Chassis number is required.";
+
+        if (request.Make.Trim().Length > 50 ||
+            request.Model.Trim().Length > 50 ||
+            request.ChassisNumber.Trim().Length > 50)
+            return "Make, model and chassis number must not exceed 50 characters.";
+
+        if (request.RegistrationNumber?.Trim().Length > 30 ||
+            request.Colour?.Trim().Length > 30 ||
+            request.FuelType?.Trim().Length > 30 ||
+            request.Transmission?.Trim().Length > 30)
+            return "Optional vehicle fields must not exceed 30 characters.";
+
+        if (request.ManufactureYear < 1886 ||
+            request.ManufactureYear > DateTime.UtcNow.Year + 1)
+            return "Invalid manufacture year.";
+
+        if (request.MileageKm < 0)
+            return "Mileage cannot be negative.";
+
+        return null;
     }
 }

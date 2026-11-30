@@ -1,4 +1,3 @@
-
 using MySqlConnector;
 using VehicleAuction.Api.DTOs;
 using VehicleAuction.Api.Models;
@@ -11,62 +10,31 @@ public class VehicleRepository
 
     public VehicleRepository(IConfiguration configuration)
     {
-        _connectionString = configuration.GetConnectionString(
-            "DefaultConnection"
-        ) ?? throw new InvalidOperationException(
-            "Database connection string is missing."
-        );
+        _connectionString =
+            configuration.GetConnectionString("DefaultConnection")
+            ?? throw new InvalidOperationException(
+                "Database connection string is missing.");
     }
 
     // ==========================================
-    // READ ALL VEHICLES
+    // 01. GET ALL VEHICLES
     // ==========================================
+
     public async Task<List<Vehicle>> GetAllAsync()
     {
-        var vehicles = new List<Vehicle>();
-
-        await using var connection =
-            new MySqlConnection(_connectionString);
-
-        await connection.OpenAsync();
-
         const string sql = """
-            SELECT
-                vehicle_id,
-                consignor_id,
-                yard_location_id,
-                registration_number,
-                chassis_number,
-                make,
-                model,
-                manufacture_year,
-                colour,
-                mileage_km,
-                fuel_type,
-                transmission,
-                description,
-                created_at
-            FROM vehicles
+            SELECT *
+            FROM vw_pair2_vehicle_details
             ORDER BY vehicle_id DESC;
             """;
 
-        await using var command =
-            new MySqlCommand(sql, connection);
-
-        await using var reader =
-            await command.ExecuteReaderAsync();
-
-        while (await reader.ReadAsync())
-        {
-            vehicles.Add(MapVehicle(reader));
-        }
-
-        return vehicles;
+        return await ReadVehiclesAsync(sql);
     }
 
     // ==========================================
-    // SEARCH AND FILTER VEHICLES
+    // 02. SEARCH AND FILTER VEHICLES
     // ==========================================
+
     public async Task<List<Vehicle>> SearchAsync(
         string? make,
         string? model,
@@ -74,129 +42,76 @@ public class VehicleRepository
         int? minYear,
         int? maxYear)
     {
-        var vehicles = new List<Vehicle>();
-
-        await using var connection =
-            new MySqlConnection(_connectionString);
-
-        await connection.OpenAsync();
-
         const string sql = """
-            SELECT
-                vehicle_id,
-                consignor_id,
-                yard_location_id,
-                registration_number,
-                chassis_number,
-                make,
-                model,
-                manufacture_year,
-                colour,
-                mileage_km,
-                fuel_type,
-                transmission,
-                description,
-                created_at
-            FROM vehicles
+            SELECT *
+            FROM vw_pair2_vehicle_details
             WHERE
                 (@Make IS NULL OR make = @Make)
-                AND (@Model IS NULL OR model LIKE @Model)
-                AND (@FuelType IS NULL OR fuel_type = @FuelType)
-                AND (@MinYear IS NULL OR manufacture_year >= @MinYear)
-                AND (@MaxYear IS NULL OR manufacture_year <= @MaxYear)
+                AND
+                (@Model IS NULL OR model LIKE @Model)
+                AND
+                (@FuelType IS NULL OR fuel_type = @FuelType)
+                AND
+                (@MinYear IS NULL OR manufacture_year >= @MinYear)
+                AND
+                (@MaxYear IS NULL OR manufacture_year <= @MaxYear)
             ORDER BY vehicle_id DESC;
             """;
 
-        await using var command =
-            new MySqlCommand(sql, connection);
-
-        command.Parameters.AddWithValue(
-            "@Make",
-            string.IsNullOrWhiteSpace(make)
-                ? DBNull.Value
-                : make.Trim());
-
-        command.Parameters.AddWithValue(
-            "@Model",
-            string.IsNullOrWhiteSpace(model)
-                ? DBNull.Value
-                : $"%{model.Trim()}%");
-
-        command.Parameters.AddWithValue(
-            "@FuelType",
-            string.IsNullOrWhiteSpace(fuelType)
-                ? DBNull.Value
-                : fuelType.Trim());
-
-        command.Parameters.AddWithValue(
-            "@MinYear",
-            (object?)minYear ?? DBNull.Value);
-
-        command.Parameters.AddWithValue(
-            "@MaxYear",
-            (object?)maxYear ?? DBNull.Value);
-
-        await using var reader =
-            await command.ExecuteReaderAsync();
-
-        while (await reader.ReadAsync())
+        return await ReadVehiclesAsync(sql, command =>
         {
-            vehicles.Add(MapVehicle(reader));
-        }
+            command.Parameters.AddWithValue(
+                "@Make", Normalize(make));
 
-        return vehicles;
+            command.Parameters.AddWithValue(
+                "@Model",
+                string.IsNullOrWhiteSpace(model)
+                    ? DBNull.Value
+                    : $"%{model.Trim()}%");
+
+            command.Parameters.AddWithValue(
+                "@FuelType", Normalize(fuelType));
+
+            command.Parameters.AddWithValue(
+                "@MinYear",
+                (object?)minYear ?? DBNull.Value);
+
+            command.Parameters.AddWithValue(
+                "@MaxYear",
+                (object?)maxYear ?? DBNull.Value);
+        });
     }
 
     // ==========================================
-    // READ VEHICLE BY ID
+    // 03. GET VEHICLE BY ID
     // ==========================================
+
     public async Task<Vehicle?> GetByIdAsync(int id)
     {
-        await using var connection =
-            new MySqlConnection(_connectionString);
-
-        await connection.OpenAsync();
-
         const string sql = """
-            SELECT
-                vehicle_id,
-                consignor_id,
-                yard_location_id,
-                registration_number,
-                chassis_number,
-                make,
-                model,
-                manufacture_year,
-                colour,
-                mileage_km,
-                fuel_type,
-                transmission,
-                description,
-                created_at
-            FROM vehicles
+            SELECT *
+            FROM vw_pair2_vehicle_details
             WHERE vehicle_id = @VehicleId;
             """;
 
-        await using var command =
-            new MySqlCommand(sql, connection);
+        var vehicles = await ReadVehiclesAsync(
+            sql,
+            command =>
+            {
+                command.Parameters.AddWithValue(
+                    "@VehicleId", id);
+            });
 
-        command.Parameters.AddWithValue("@VehicleId", id);
-
-        await using var reader =
-            await command.ExecuteReaderAsync();
-
-        if (await reader.ReadAsync())
-        {
-            return MapVehicle(reader);
-        }
-
-        return null;
+        return vehicles.FirstOrDefault();
     }
 
     // ==========================================
-    // CREATE VEHICLE
+    // 04. CREATE VEHICLE
+    // STORED PROCEDURE
     // ==========================================
-    public async Task<int> CreateAsync(VehicleRequestDto vehicle)
+
+    public async Task<int> CreateAsync(
+        VehicleRequestDto vehicle)
     {
         await using var connection =
             new MySqlConnection(_connectionString);
@@ -204,21 +119,7 @@ public class VehicleRepository
         await connection.OpenAsync();
 
         const string sql = """
-            INSERT INTO vehicles (
-                consignor_id,
-                yard_location_id,
-                registration_number,
-                chassis_number,
-                make,
-                model,
-                manufacture_year,
-                colour,
-                mileage_km,
-                fuel_type,
-                transmission,
-                description
-            )
-            VALUES (
+            CALL sp_pair2_add_vehicle(
                 @ConsignorId,
                 @YardLocationId,
                 @RegistrationNumber,
@@ -239,14 +140,22 @@ public class VehicleRepository
 
         AddVehicleParameters(command, vehicle);
 
-        await command.ExecuteNonQueryAsync();
+        var result = await command.ExecuteScalarAsync();
 
-        return checked((int)command.LastInsertedId);
+        if (result == null || result == DBNull.Value)
+        {
+            throw new InvalidOperationException(
+                "Vehicle creation failed.");
+        }
+
+        return Convert.ToInt32(result);
     }
 
     // ==========================================
-    // UPDATE VEHICLE
+    // 05. UPDATE VEHICLE
+    // STORED PROCEDURE
     // ==========================================
+
     public async Task<bool> UpdateAsync(
         int id,
         VehicleRequestDto vehicle)
@@ -257,40 +166,50 @@ public class VehicleRepository
         await connection.OpenAsync();
 
         const string sql = """
-            UPDATE vehicles
-            SET
-                consignor_id = @ConsignorId,
-                yard_location_id = @YardLocationId,
-                registration_number = @RegistrationNumber,
-                chassis_number = @ChassisNumber,
-                make = @Make,
-                model = @Model,
-                manufacture_year = @ManufactureYear,
-                colour = @Colour,
-                mileage_km = @MileageKm,
-                fuel_type = @FuelType,
-                transmission = @Transmission,
-                description = @Description
-            WHERE vehicle_id = @VehicleId;
+            CALL sp_pair2_update_vehicle(
+                @VehicleId,
+                @ConsignorId,
+                @YardLocationId,
+                @RegistrationNumber,
+                @ChassisNumber,
+                @Make,
+                @Model,
+                @ManufactureYear,
+                @Colour,
+                @MileageKm,
+                @FuelType,
+                @Transmission,
+                @Description
+            );
             """;
 
         await using var command =
             new MySqlCommand(sql, connection);
 
-        AddVehicleParameters(command, vehicle);
-
         command.Parameters.AddWithValue(
             "@VehicleId", id);
 
-        var affectedRows =
+        AddVehicleParameters(command, vehicle);
+
+        try
+        {
             await command.ExecuteNonQueryAsync();
 
-        return affectedRows > 0;
+            return true;
+        }
+        catch (MySqlException ex)
+            when (ex.Number == 1644 &&
+                  ex.Message == "Vehicle not found")
+        {
+            return false;
+        }
     }
 
     // ==========================================
-    // DELETE VEHICLE
+    // 06. DELETE VEHICLE
+    // STORED PROCEDURE + TRANSACTION
     // ==========================================
+
     public async Task<bool> DeleteAsync(int id)
     {
         await using var connection =
@@ -299,8 +218,7 @@ public class VehicleRepository
         await connection.OpenAsync();
 
         const string sql = """
-            DELETE FROM vehicles
-            WHERE vehicle_id = @VehicleId;
+            CALL sp_pair2_delete_vehicle(@VehicleId);
             """;
 
         await using var command =
@@ -309,44 +227,90 @@ public class VehicleRepository
         command.Parameters.AddWithValue(
             "@VehicleId", id);
 
-        var affectedRows =
+        try
+        {
             await command.ExecuteNonQueryAsync();
 
-        return affectedRows > 0;
+            return true;
+        }
+        catch (MySqlException ex)
+            when (ex.Number == 1644 &&
+                  ex.Message == "Vehicle not found")
+        {
+            return false;
+        }
     }
 
     // ==========================================
-    // ADD SQL PARAMETERS
+    // 07. COMMON VEHICLE READ METHOD
     // ==========================================
+
+    private async Task<List<Vehicle>> ReadVehiclesAsync(
+        string sql,
+        Action<MySqlCommand>? configure = null)
+    {
+        var vehicles = new List<Vehicle>();
+
+        await using var connection =
+            new MySqlConnection(_connectionString);
+
+        await connection.OpenAsync();
+
+        await using var command =
+            new MySqlCommand(sql, connection);
+
+        configure?.Invoke(command);
+
+        await using var reader =
+            await command.ExecuteReaderAsync();
+
+        while (await reader.ReadAsync())
+        {
+            vehicles.Add(MapVehicle(reader));
+        }
+
+        return vehicles;
+    }
+
+    // ==========================================
+    // 08. SQL PARAMETER MANAGEMENT
+    // ==========================================
+
     private static void AddVehicleParameters(
         MySqlCommand command,
         VehicleRequestDto vehicle)
     {
         command.Parameters.AddWithValue(
-            "@ConsignorId", vehicle.ConsignorId);
+            "@ConsignorId",
+            vehicle.ConsignorId);
 
         command.Parameters.AddWithValue(
-            "@YardLocationId", vehicle.YardLocationId);
+            "@YardLocationId",
+            vehicle.YardLocationId);
 
         command.Parameters.AddWithValue(
             "@RegistrationNumber",
-            (object?)vehicle.RegistrationNumber ?? DBNull.Value);
+            Normalize(vehicle.RegistrationNumber));
 
         command.Parameters.AddWithValue(
-            "@ChassisNumber", vehicle.ChassisNumber);
+            "@ChassisNumber",
+            vehicle.ChassisNumber.Trim());
 
         command.Parameters.AddWithValue(
-            "@Make", vehicle.Make);
+            "@Make",
+            vehicle.Make.Trim());
 
         command.Parameters.AddWithValue(
-            "@Model", vehicle.Model);
+            "@Model",
+            vehicle.Model.Trim());
 
         command.Parameters.AddWithValue(
-            "@ManufactureYear", vehicle.ManufactureYear);
+            "@ManufactureYear",
+            vehicle.ManufactureYear);
 
         command.Parameters.AddWithValue(
             "@Colour",
-            (object?)vehicle.Colour ?? DBNull.Value);
+            Normalize(vehicle.Colour));
 
         command.Parameters.AddWithValue(
             "@MileageKm",
@@ -354,52 +318,64 @@ public class VehicleRepository
 
         command.Parameters.AddWithValue(
             "@FuelType",
-            (object?)vehicle.FuelType ?? DBNull.Value);
+            Normalize(vehicle.FuelType));
 
         command.Parameters.AddWithValue(
             "@Transmission",
-            (object?)vehicle.Transmission ?? DBNull.Value);
+            Normalize(vehicle.Transmission));
 
         command.Parameters.AddWithValue(
             "@Description",
-            (object?)vehicle.Description ?? DBNull.Value);
+            Normalize(vehicle.Description));
     }
 
     // ==========================================
-    // MAP MYSQL RESULT TO VEHICLE MODEL
+    // 09. NORMALIZE OPTIONAL VALUES
     // ==========================================
+
+    private static object Normalize(string? value)
+    {
+        return string.IsNullOrWhiteSpace(value)
+            ? DBNull.Value
+            : value.Trim();
+    }
+
+    // ==========================================
+    // 10. MAP DATABASE RECORD TO MODEL
+    // ==========================================
+
     private static Vehicle MapVehicle(
         MySqlDataReader reader)
     {
         return new Vehicle
         {
-            VehicleId = reader.GetInt32("vehicle_id"),
+            VehicleId =
+                reader.GetInt32("vehicle_id"),
 
-            ConsignorId = reader.GetInt32("consignor_id"),
+            ConsignorId =
+                reader.GetInt32("consignor_id"),
 
-            YardLocationId = reader.GetInt32("yard_location_id"),
+            YardLocationId =
+                reader.GetInt32("yard_location_id"),
 
             RegistrationNumber =
-                reader.IsDBNull(
-                    reader.GetOrdinal("registration_number"))
-                    ? null
-                    : reader.GetString("registration_number"),
+                GetNullableString(
+                    reader, "registration_number"),
 
             ChassisNumber =
                 reader.GetString("chassis_number"),
 
-            Make = reader.GetString("make"),
+            Make =
+                reader.GetString("make"),
 
-            Model = reader.GetString("model"),
+            Model =
+                reader.GetString("model"),
 
             ManufactureYear =
                 reader.GetInt32("manufacture_year"),
 
             Colour =
-                reader.IsDBNull(
-                    reader.GetOrdinal("colour"))
-                    ? null
-                    : reader.GetString("colour"),
+                GetNullableString(reader, "colour"),
 
             MileageKm =
                 reader.IsDBNull(
@@ -408,25 +384,26 @@ public class VehicleRepository
                     : reader.GetInt32("mileage_km"),
 
             FuelType =
-                reader.IsDBNull(
-                    reader.GetOrdinal("fuel_type"))
-                    ? null
-                    : reader.GetString("fuel_type"),
+                GetNullableString(reader, "fuel_type"),
 
             Transmission =
-                reader.IsDBNull(
-                    reader.GetOrdinal("transmission"))
-                    ? null
-                    : reader.GetString("transmission"),
+                GetNullableString(reader, "transmission"),
 
             Description =
-                reader.IsDBNull(
-                    reader.GetOrdinal("description"))
-                    ? null
-                    : reader.GetString("description"),
+                GetNullableString(reader, "description"),
 
             CreatedAt =
                 reader.GetDateTime("created_at")
         };
+    }
+
+    private static string? GetNullableString(
+        MySqlDataReader reader,
+        string columnName)
+    {
+        return reader.IsDBNull(
+            reader.GetOrdinal(columnName))
+                ? null
+                : reader.GetString(columnName);
     }
 }
