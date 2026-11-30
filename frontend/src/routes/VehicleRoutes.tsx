@@ -12,6 +12,7 @@ import BrowseVehiclesPage from "../pages/BrowseVehiclesPage";
 import BrandVehiclesPage from "../pages/BrandVehiclesPage";
 import ConsignorManagementPage from "../pages/ConsignorManagementPage";
 import YardManagementPage from "../pages/YardManagementPage";
+import VehicleReportsPage from "../pages/VehicleReportsPage";
 
 export default function VehicleRoutes() {
   return (
@@ -36,7 +37,7 @@ export default function VehicleRoutes() {
         element={<BrandVehiclesPage />}
       />
 
-      {/* Vehicle Management */}
+      {/* Vehicle Inventory */}
 
       <Route
         path="manage"
@@ -48,7 +49,7 @@ export default function VehicleRoutes() {
         element={<VehicleListPage />}
       />
 
-      {/* Add Vehicle */}
+      {/* Create Vehicle */}
 
       <Route
         path="add"
@@ -74,23 +75,18 @@ export default function VehicleRoutes() {
         element={<ConsignorManagementPage />}
       />
 
-      {/* Yard Location Management */}
+      {/* Yard Management */}
 
       <Route
         path="yards"
         element={<YardManagementPage />}
       />
 
-      {/* Reports - Pending */}
+      {/* Reports & Statistics */}
 
       <Route
         path="reports"
-        element={
-          <Navigate
-            to="/vehicles/manage"
-            replace
-          />
-        }
+        element={<VehicleReportsPage />}
       />
 
       {/* Vehicle Details */}
