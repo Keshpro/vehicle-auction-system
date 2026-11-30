@@ -8,6 +8,7 @@ import {
   publishAuction,
 } from '../services/auctionService';
 import LotsSection from '../components/LotsSection';
+import ParticipantsSection from '../components/ParticipantsSection';
 
 export default function AuctionDetailsPage() {
   const { id } = useParams();
@@ -194,6 +195,8 @@ export default function AuctionDetailsPage() {
         auctionStatus={auction.status}
         onLotCreated={() => setReloadKey((k) => k + 1)}
       />
+
+      <ParticipantsSection auctionId={auction.auctionId} />
     </div>
   );
 }

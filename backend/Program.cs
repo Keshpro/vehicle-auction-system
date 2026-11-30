@@ -11,6 +11,8 @@ builder.Services.AddScoped<BidRepository>();
 builder.Services.AddScoped<VehicleAuction.Api.Services.BidService>();
 builder.Services.AddScoped<LotRepository>();
 builder.Services.AddScoped<VehicleAuction.Api.Services.LotService>();
+builder.Services.AddScoped<RegistrationRepository>();
+builder.Services.AddScoped<VehicleAuction.Api.Services.RegistrationService>();
 
 
 builder.Services.AddAuthentication(
