@@ -1,4 +1,8 @@
-import { Routes, Route, Navigate } from "react-router-dom";
+import {
+  Routes,
+  Route,
+  Navigate,
+} from "react-router-dom";
 
 import VehicleListPage from "../pages/VehicleListPage";
 import AddVehiclePage from "../pages/AddVehiclePage";
@@ -6,12 +10,14 @@ import EditVehiclePage from "../pages/EditVehiclePage";
 import VehicleDetailsPage from "../pages/VehicleDetailsPage";
 import BrowseVehiclesPage from "../pages/BrowseVehiclesPage";
 import BrandVehiclesPage from "../pages/BrandVehiclesPage";
+import ConsignorManagementPage from "../pages/ConsignorManagementPage";
 
 export default function VehicleRoutes() {
   return (
     <Routes>
 
-      {/* Browse Vehicle Brands */}
+      {/* Browse Vehicles */}
+
       <Route
         index
         element={<BrowseVehiclesPage />}
@@ -22,13 +28,15 @@ export default function VehicleRoutes() {
         element={<BrowseVehiclesPage />}
       />
 
-      {/* Brand Specific Vehicles */}
+      {/* Brand Vehicles */}
+
       <Route
         path="brand/:brand"
         element={<BrandVehiclesPage />}
       />
 
       {/* Vehicle Management */}
+
       <Route
         path="manage"
         element={<VehicleListPage />}
@@ -40,12 +48,14 @@ export default function VehicleRoutes() {
       />
 
       {/* Add Vehicle */}
+
       <Route
         path="add"
         element={<AddVehiclePage />}
       />
 
       {/* Edit Vehicle */}
+
       <Route
         path="edit/:id"
         element={<EditVehiclePage />}
@@ -56,13 +66,44 @@ export default function VehicleRoutes() {
         element={<EditVehiclePage />}
       />
 
+      {/* Consignor Management */}
+
+      <Route
+        path="consignors"
+        element={<ConsignorManagementPage />}
+      />
+
+      {/* Pending Module Pages */}
+
+      <Route
+        path="yards"
+        element={
+          <Navigate
+            to="/vehicles/manage"
+            replace
+          />
+        }
+      />
+
+      <Route
+        path="reports"
+        element={
+          <Navigate
+            to="/vehicles/manage"
+            replace
+          />
+        }
+      />
+
       {/* Vehicle Details */}
+
       <Route
         path=":id"
         element={<VehicleDetailsPage />}
       />
 
-      {/* Invalid Vehicle Route */}
+      {/* Invalid Routes */}
+
       <Route
         path="*"
         element={
