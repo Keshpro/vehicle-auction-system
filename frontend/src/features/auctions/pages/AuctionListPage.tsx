@@ -18,7 +18,11 @@ export default function AuctionListPage() {
 
   // Bidder registration (public list only).
   const { user } = useAuth();
+  // Create / Publish / Cancel are admin-only controls.
+  const canManage = user?.role === 'Admin';
   const showRegister = !isAdmin && user?.role === 'Bidder';
+  const canRegister = (a: Auction) =>
+    a.status === 'Scheduled' && new Date(a.endsAt).getTime() > Date.now();
   const [registered, setRegistered] = useState<Record<number, boolean>>({});
   const [registeringId, setRegisteringId] = useState<number | null>(null);
   const [registerError, setRegisterError] = useState<string | null>(null);
@@ -104,9 +108,11 @@ export default function AuctionListPage() {
     <div style={{ padding: 24 }}>
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
         <h1>Auctions</h1>
-        <Link to="/admin/auctions/new" style={{ ...btn, background: '#dc2626', color: '#fff', textDecoration: 'none' }}>
-          + Create Auction
-        </Link>
+        {canManage && (
+          <Link to="/admin/auctions/new" style={{ ...btn, background: '#dc2626', color: '#fff', textDecoration: 'none' }}>
+            + Create Auction
+          </Link>
+        )}
       </div>
       <label>
         Status:{' '}
@@ -150,12 +156,12 @@ export default function AuctionListPage() {
                 <td style={cell}>{fmt(a.endsAt)}</td>
                 <td style={cell}>{a.status}</td>
                 <td style={cell}>
-                  {a.status === 'Draft' && (
+                  {canManage && a.status === 'Draft' && (
                     <button style={btn} disabled={busyId === a.auctionId} onClick={() => onPublish(a.auctionId)}>
                       {busyId === a.auctionId ? 'Publishing...' : 'Publish'}
                     </button>
                   )}
-                  {(a.status === 'Draft' || a.status === 'Scheduled') && (
+                  {canManage && (a.status === 'Draft' || a.status === 'Scheduled') && (
                     <button
                       style={{ ...btn, marginLeft: 8, color: '#dc2626', borderColor: '#dc2626' }}
                       disabled={busyId === a.auctionId}
@@ -164,7 +170,7 @@ export default function AuctionListPage() {
                       {busyId === a.auctionId ? 'Working...' : 'Cancel'}
                     </button>
                   )}
-                  {showRegister && a.status === 'Scheduled' && (
+                  {showRegister && canRegister(a) && (
                     registered[a.auctionId] ? (
                       <span style={{ marginLeft: 8, color: '#16a34a', fontWeight: 600 }}>Registered</span>
                     ) : (
