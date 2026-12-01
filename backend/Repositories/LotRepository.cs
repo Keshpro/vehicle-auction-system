@@ -1,3 +1,5 @@
+
+using System.Data;
 using MySqlConnector;
 using VehicleAuction.Api.Models;
 
@@ -29,9 +31,11 @@ public class LotRepository
 
         await using var cmd = new MySqlCommand(
             "SELECT starts_at, ends_at, status FROM auctions WHERE auction_id = @id", connection);
+
         cmd.Parameters.AddWithValue("@id", auctionId);
 
         await using var reader = await cmd.ExecuteReaderAsync();
+
         if (!await reader.ReadAsync()) return null;
 
         return new AuctionWindow
@@ -49,7 +53,9 @@ public class LotRepository
 
         await using var cmd = new MySqlCommand(
             "SELECT COUNT(*) FROM vehicles WHERE vehicle_id = @id", connection);
+
         cmd.Parameters.AddWithValue("@id", vehicleId);
+
         return Convert.ToInt32(await cmd.ExecuteScalarAsync()) > 0;
     }
 
@@ -61,8 +67,10 @@ public class LotRepository
         await using var cmd = new MySqlCommand(
             "SELECT COUNT(*) FROM vehicle_lots WHERE auction_id = @auctionId AND lot_number = @lotNumber",
             connection);
+
         cmd.Parameters.AddWithValue("@auctionId", auctionId);
         cmd.Parameters.AddWithValue("@lotNumber", lotNumber);
+
         return Convert.ToInt32(await cmd.ExecuteScalarAsync()) > 0;
     }
 
@@ -74,8 +82,10 @@ public class LotRepository
         await using var cmd = new MySqlCommand(
             "SELECT COUNT(*) FROM vehicle_lots WHERE auction_id = @auctionId AND vehicle_id = @vehicleId",
             connection);
+
         cmd.Parameters.AddWithValue("@auctionId", auctionId);
         cmd.Parameters.AddWithValue("@vehicleId", vehicleId);
+
         return Convert.ToInt32(await cmd.ExecuteScalarAsync()) > 0;
     }
 
@@ -87,10 +97,13 @@ public class LotRepository
         await connection.OpenAsync();
 
         await using var cmd = new MySqlCommand(
-            SelectLotSql + " WHERE l.auction_id = @auctionId ORDER BY l.lot_number", connection);
+            SelectLotSql + " WHERE l.auction_id = @auctionId ORDER BY l.lot_number",
+            connection);
+
         cmd.Parameters.AddWithValue("@auctionId", auctionId);
 
         await using var reader = await cmd.ExecuteReaderAsync();
+
         while (await reader.ReadAsync())
             lots.Add(MapLot(reader));
 
@@ -102,16 +115,25 @@ public class LotRepository
         await using var connection = new MySqlConnection(_connectionString);
         await connection.OpenAsync();
 
-        await using var cmd = new MySqlCommand(SelectLotSql + " WHERE l.lot_id = @lotId", connection);
+        await using var cmd = new MySqlCommand(
+            SelectLotSql + " WHERE l.lot_id = @lotId", connection);
+
         cmd.Parameters.AddWithValue("@lotId", lotId);
 
         await using var reader = await cmd.ExecuteReaderAsync();
+
         return await reader.ReadAsync() ? MapLot(reader) : null;
     }
 
-    public async Task<int> CreateAsync(int auctionId, int vehicleId, int lotNumber,
-        decimal startingPrice, decimal? reservePrice, decimal minimumIncrement,
-        DateTime biddingStartsAt, DateTime biddingEndsAt)
+    public async Task<int> CreateAsync(
+        int auctionId,
+        int vehicleId,
+        int lotNumber,
+        decimal startingPrice,
+        decimal? reservePrice,
+        decimal minimumIncrement,
+        DateTime biddingStartsAt,
+        DateTime biddingEndsAt)
     {
         await using var connection = new MySqlConnection(_connectionString);
         await connection.OpenAsync();
@@ -124,6 +146,7 @@ public class LotRepository
                     SELECT LAST_INSERT_ID();";
 
         await using var cmd = new MySqlCommand(sql, connection);
+
         cmd.Parameters.AddWithValue("@auctionId", auctionId);
         cmd.Parameters.AddWithValue("@vehicleId", vehicleId);
         cmd.Parameters.AddWithValue("@lotNumber", lotNumber);
@@ -136,6 +159,85 @@ public class LotRepository
         return Convert.ToInt32(await cmd.ExecuteScalarAsync());
     }
 
+    public async Task<List<int>> GetExpiredLotIdsAsync()
+    {
+        var lotIds = new List<int>();
+
+        await using var connection = new MySqlConnection(_connectionString);
+        await connection.OpenAsync();
+
+        const string sql = @"
+            SELECT l.lot_id
+            FROM vehicle_lots l
+            WHERE l.bidding_ends_at <= NOW()
+              AND l.status NOT IN ('Closed', 'Withdrawn')
+              AND NOT EXISTS (
+                  SELECT 1
+                  FROM lot_results r
+                  WHERE r.lot_id = l.lot_id
+              )
+            ORDER BY l.bidding_ends_at;";
+
+        await using var cmd = new MySqlCommand(sql, connection);
+        await using var reader = await cmd.ExecuteReaderAsync();
+
+        while (await reader.ReadAsync())
+            lotIds.Add(reader.GetInt32("lot_id"));
+
+        return lotIds;
+    }
+
+    public async Task<LotResult> CloseLotAsync(
+        int lotId, int? actorUserId, bool forceClose)
+    {
+        await using var connection = new MySqlConnection(_connectionString);
+        await connection.OpenAsync();
+
+        await using var cmd = new MySqlCommand("sp_close_lot", connection)
+        {
+            CommandType = CommandType.StoredProcedure
+        };
+
+        cmd.Parameters.AddWithValue("p_lot_id", lotId);
+        cmd.Parameters.AddWithValue("p_actor_user_id",
+            (object?)actorUserId ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("p_force_close", forceClose);
+
+        await cmd.ExecuteNonQueryAsync();
+
+        return await GetLotResultAsync(lotId)
+            ?? throw new InvalidOperationException("Lot result was not created.");
+    }
+
+    public async Task<LotResult?> GetLotResultAsync(int lotId)
+    {
+        await using var connection = new MySqlConnection(_connectionString);
+        await connection.OpenAsync();
+
+        const string sql = @"
+            SELECT lot_id, winning_bid_id, result_status, closed_at
+            FROM lot_results
+            WHERE lot_id = @lotId";
+
+        await using var cmd = new MySqlCommand(sql, connection);
+        cmd.Parameters.AddWithValue("@lotId", lotId);
+
+        await using var reader = await cmd.ExecuteReaderAsync();
+
+        if (!await reader.ReadAsync())
+            return null;
+
+        return new LotResult
+        {
+            LotId = reader.GetInt32("lot_id"),
+            WinningBidId = reader.IsDBNull(reader.GetOrdinal("winning_bid_id"))
+                ? null
+                : reader.GetInt32("winning_bid_id"),
+            ResultStatus = reader.GetString("result_status"),
+            ClosedAt = reader.GetDateTime("closed_at")
+        };
+    }
+
     public async Task WithdrawAsync(int lotId, int actorUserId)
     {
         await using var connection = new MySqlConnection(_connectionString);
@@ -143,8 +245,9 @@ public class LotRepository
 
         await using var cmd = new MySqlCommand("sp_withdraw_lot", connection)
         {
-            CommandType = System.Data.CommandType.StoredProcedure
+            CommandType = CommandType.StoredProcedure
         };
+
         cmd.Parameters.AddWithValue("p_lot_id", lotId);
         cmd.Parameters.AddWithValue("p_actor", actorUserId);
 
