@@ -28,7 +28,8 @@ builder.Services.AddScoped<RegistrationRepository>();
 builder.Services.AddScoped<RegistrationService>();
 
 // Database Migrations
-builder.Services.AddScoped<DatabaseMigrationService>();
+builder.Services.AddScoped<DatabaseMigrationService>();// Auction Closure Background Service
+builder.Services.AddHostedService<LotClosureBackgroundService>();
 
 // ==========================================
 // COOKIE AUTHENTICATION
@@ -265,7 +266,7 @@ app.MapGet("/", () => Results.Ok(new
 }));
 
 // ==========================================
-// STARTUP INFORMATION
+// STARTUP INFORMATIONa
 // ==========================================
 
 Console.WriteLine(

@@ -65,6 +65,12 @@ public class LotService
             ?? throw new InvalidOperationException("Lot was created but could not be read back.");
     }
 
+    public Task<LotResult> CloseLotAsync(int lotId, int? actorUserId, bool forceClose) =>
+        _repository.CloseLotAsync(lotId, actorUserId, forceClose);
+
+    public Task<LotResult?> GetLotResultAsync(int lotId) =>
+        _repository.GetLotResultAsync(lotId);
+
     // Rules live in sp_withdraw_lot; it signals SQLSTATE 45000 on failure.
     public Task WithdrawLotAsync(int lotId, int adminUserId) =>
         _repository.WithdrawAsync(lotId, adminUserId);

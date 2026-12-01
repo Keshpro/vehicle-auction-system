@@ -1,0 +1,764 @@
+===== LOT SCHEMA =====
+
+    FOREIGN KEY (bidder_id)
+        REFERENCES bidder_profiles(user_id),
+
+    CHECK (amount > 0),
+
+    UNIQUE (lot_id, bid_id)
+);
+
+-- 13. Final result of each lot
+CREATE TABLE lot_results (
+    lot_id INT PRIMARY KEY,
+    winning_bid_id INT,
+    result_status VARCHAR(20) NOT NULL,
+    closed_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+
+    FOREIGN KEY (lot_id)
+        REFERENCES vehicle_lots(lot_id),
+
+    FOREIGN KEY (lot_id, winning_bid_id)
+        REFERENCES bids(lot_id, bid_id),
+
+    UNIQUE (winning_bid_id),
+
+    CHECK (
+        (result_status = 'Sold' AND winning_bid_id IS NOT NULL)
+        OR
+        (
+            result_status IN ('Unsold', 'Withdrawn')
+            AND winning_bid_id IS NULL
+        )
+    )
+);
+USE vehicle_auction_dev;
+SHOW TABLES;
+USE vehicle_auction_dev;
+
+-- 14. Messages shown to users
+CREATE TABLE notifications (
+    notification_id INT AUTO_INCREMENT PRIMARY KEY,
+    user_id INT NOT NULL,
+    title VARCHAR(150) NOT NULL,
+    message TEXT NOT NULL,
+    is_read BOOLEAN NOT NULL DEFAULT FALSE,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+
+    FOREIGN KEY (user_id)
+        REFERENCES users(user_id)
+);
+
+-- 15. History of important actions
+CREATE TABLE audit_logs (
+    audit_log_id INT AUTO_INCREMENT PRIMARY KEY,
+    actor_user_id INT,
+    action VARCHAR(100) NOT NULL,
+    entity_type VARCHAR(50) NOT NULL,
+    entity_id INT,
+    details TEXT,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+
+    FOREIGN KEY (actor_user_id)
+        REFERENCES users(user_id)
+);
+
+-- 16. Events waiting to be processed
+CREATE TABLE outbox_events (
+    event_id INT AUTO_INCREMENT PRIMARY KEY,
+    event_type VARCHAR(100) NOT NULL,
+    payload JSON NOT NULL,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    processed_at DATETIME,
+    attempt_count INT NOT NULL DEFAULT 0,
+
+    CHECK (attempt_count >= 0)
+);
+USE vehicle_auction_dev;
+SHOW TABLES;===== WITHDRAW PROCEDURE =====
+USE vehicle_auction_dev;
+
+DROP PROCEDURE IF EXISTS sp_withdraw_lot;
+
+DELIMITER $$
+
+-- PROCEDURE: lot එකක් withdraw කරන්න (Scheduled/Open -> Withdrawn)
+-- fn_lot_current_status returns 'Withdrawn' when vehicle_lots.status = 'Withdrawn'.
+CREATE PROCEDURE sp_withdraw_lot(IN p_lot_id INT, IN p_actor INT)
+BEGIN
+  DECLARE v_lot_id INT;
+  DECLARE v_status VARCHAR(20);
+  DECLARE v_bids INT;
+
+  DECLARE EXIT HANDLER FOR SQLEXCEPTION
+  BEGIN
+    ROLLBACK;
+    RESIGNAL;
+  END;
+
+  START TRANSACTION;
+
+  -- Lock the lot row; bids lock the same row, so no bid can slip in after the check.
+  SELECT lot_id INTO v_lot_id
+  FROM vehicle_lots WHERE lot_id = p_lot_id FOR UPDATE;
+
+  IF v_lot_id IS NULL THEN
+    SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'Lot not found';
+  END IF;
+
+  SET v_status = fn_lot_current_status(p_lot_id);
+
+  IF v_status = 'Withdrawn' THEN
+    SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'Lot is already withdrawn';
+  END IF;
+
+  IF v_status = 'Closed' THEN
+    SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'Closed lots cannot be withdrawn';
+  END IF;
+
+  SELECT COUNT(*) INTO v_bids FROM bids WHERE lot_id = p_lot_id;
+
+  IF v_bids > 0 THEN
+    SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'Lots with bids cannot be withdrawn';
+  END IF;
+
+  UPDATE vehicle_lots SET status = 'Withdrawn' WHERE lot_id = p_lot_id;
+
+  INSERT INTO audit_logs (actor_user_id, action, entity_type, entity_id, details)
+  VALUES (p_actor, 'WITHDRAW_LOT', 'lot', p_lot_id,
+          CONCAT(v_status, ' -> Withdrawn'));
+
+  COMMIT;
+END$$
+
+DELIMITER ;
+===== LOT STATUS TRIGGER =====
+USE vehicle_auction_dev;
+
+DROP TRIGGER IF EXISTS trg_lot_before_update;
+
+DELIMITER $$
+
+-- TRIGGER: validation when a lot is updated.
+-- Lot statuses (chk_lot_status): 'Scheduled', 'Open', 'Closed', 'Withdrawn'.
+-- A lot is withdrawn by setting vehicle_lots.status = 'Withdrawn' (sp_withdraw_lot),
+-- which is what fn_lot_current_status checks.
+CREATE TRIGGER trg_lot_before_update
+BEFORE UPDATE ON vehicle_lots
+FOR EACH ROW
+BEGIN
+  -- (a) A withdrawn lot is final: no edits and no reactivation.
+  -- Only OLD.status is checked, so sp_withdraw_lot (Scheduled/Open -> Withdrawn)
+  -- is still allowed.
+  IF OLD.status = 'Withdrawn' THEN
+    SIGNAL SQLSTATE '45000'
+      SET MESSAGE_TEXT = 'Withdrawn lots cannot be modified';
+  END IF;
+
+  -- (b) The new values must still be a valid lot.
+  IF NEW.starting_price <= 0 THEN
+    SIGNAL SQLSTATE '45000'
+      SET MESSAGE_TEXT = 'Starting price must be greater than 0';
+  END IF;
+
+  IF NEW.reserve_price IS NOT NULL AND NEW.reserve_price < NEW.starting_price THEN
+    SIGNAL SQLSTATE '45000'
+      SET MESSAGE_TEXT = 'Reserve price cannot be below the starting price';
+  END IF;
+
+  IF NEW.bidding_ends_at <= NEW.bidding_starts_at THEN
+    SIGNAL SQLSTATE '45000'
+      SET MESSAGE_TEXT = 'Bidding end time must be after the bidding start time';
+  END IF;
+END$$
+
+DELIMITER ;
+===== LOT CONTROLLER =====
+using System.Security.Claims;
+using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Mvc;
+using MySqlConnector;
+using VehicleAuction.Api.Services;
+
+namespace VehicleAuction.Api.Controllers;
+
+[ApiController]
+[Route("api/lots")]
+public class LotActionsController : ControllerBase
+{
+    private readonly LotService _service;
+
+    public LotActionsController(LotService service)
+    {
+        _service = service;
+    }
+
+    private bool TryGetCurrentUserId(out int userId) =>
+        int.TryParse(User.FindFirstValue(ClaimTypes.NameIdentifier), out userId);
+
+    [HttpPost("{lotId:int}/withdraw")]
+    [Authorize(Roles = "Admin")]
+    public async Task<IActionResult> Withdraw(int lotId)
+    {
+        if (!TryGetCurrentUserId(out var adminId))
+            return Unauthorized(new { message = "Unable to identify the logged-in admin." });
+
+        try
+        {
+            await _service.WithdrawLotAsync(lotId, adminId);
+            return Ok(new { message = "Lot withdrawn." });
+        }
+        catch (MySqlException ex) when (ex.SqlState == "45000")
+        {
+            var message = ex.Message;
+            if (message == "Lot not found")
+                return NotFound(new { message });
+            return BadRequest(new { message });
+        }
+    }
+}
+===== LOT SERVICE =====
+using VehicleAuction.Api.DTOs;
+using VehicleAuction.Api.Models;
+using VehicleAuction.Api.Repositories;
+
+namespace VehicleAuction.Api.Services;
+
+public class LotService
+{
+    private readonly LotRepository _repository;
+
+    public LotService(LotRepository repository)
+    {
+        _repository = repository;
+    }
+
+   
+    public async Task<List<Lot>?> GetLotsAsync(int auctionId)
+    {
+        if (await _repository.GetAuctionWindowAsync(auctionId) == null)
+            return null;
+
+        return await _repository.GetByAuctionAsync(auctionId);
+    }
+
+   
+    public async Task<Lot> CreateLotAsync(int auctionId, CreateLotRequest request)
+    {
+        if (request.LotNumber <= 0)
+            throw new ArgumentException("LotNumber must be greater than 0.");
+        if (request.StartingPrice <= 0)
+            throw new ArgumentException("StartingPrice must be greater than 0.");
+        if (request.ReservePrice.HasValue && request.ReservePrice.Value < request.StartingPrice)
+            throw new ArgumentException("ReservePrice must be greater than or equal to StartingPrice.");
+        if (request.MinimumIncrement <= 0)
+            throw new ArgumentException("MinimumIncrement must be greater than 0.");
+        if (request.BiddingEndsAt <= request.BiddingStartsAt)
+            throw new ArgumentException("BiddingEndsAt must be later than BiddingStartsAt.");
+
+        var auction = await _repository.GetAuctionWindowAsync(auctionId)
+            ?? throw new KeyNotFoundException($"Auction {auctionId} not found.");
+
+        if (auction.Status != "Draft" && auction.Status != "Scheduled")
+            throw new ArgumentException(
+                $"Lots can only be added to Draft or Scheduled auctions (current status: {auction.Status}).");
+
+        if (request.BiddingStartsAt < auction.StartsAt || request.BiddingEndsAt > auction.EndsAt)
+            throw new ArgumentException(
+                $"Lot bidding window must be inside the auction window ({auction.StartsAt:yyyy-MM-dd HH:mm} to {auction.EndsAt:yyyy-MM-dd HH:mm}).");
+
+        if (!await _repository.VehicleExistsAsync(request.VehicleId))
+            throw new KeyNotFoundException($"Vehicle {request.VehicleId} not found.");
+
+        if (await _repository.LotNumberExistsAsync(auctionId, request.LotNumber))
+            throw new ArgumentException($"Lot number {request.LotNumber} already exists in auction {auctionId}.");
+
+        if (await _repository.VehicleInAuctionAsync(auctionId, request.VehicleId))
+            throw new ArgumentException($"Vehicle {request.VehicleId} is already a lot in auction {auctionId}.");
+
+        var lotId = await _repository.CreateAsync(
+            auctionId, request.VehicleId, request.LotNumber,
+            request.StartingPrice, request.ReservePrice, request.MinimumIncrement,
+            request.BiddingStartsAt, request.BiddingEndsAt);
+
+        return await _repository.GetByIdAsync(lotId)
+            ?? throw new InvalidOperationException("Lot was created but could not be read back.");
+    }
+
+    // Rules live in sp_withdraw_lot; it signals SQLSTATE 45000 on failure.
+    public Task WithdrawLotAsync(int lotId, int adminUserId) =>
+        _repository.WithdrawAsync(lotId, adminUserId);
+}
+===== LOT REPOSITORY =====
+using MySqlConnector;
+using VehicleAuction.Api.Models;
+
+namespace VehicleAuction.Api.Repositories;
+
+public class LotRepository
+{
+    private readonly string _connectionString;
+
+    private const string SelectLotSql =
+        @"SELECT l.lot_id, l.auction_id, l.lot_number, l.vehicle_id,
+                 v.make, v.model, v.manufacture_year,
+                 l.starting_price, l.reserve_price, l.minimum_increment,
+                 l.bidding_starts_at, l.bidding_ends_at,
+                 fn_lot_current_status(l.lot_id) AS current_status
+          FROM vehicle_lots l
+          JOIN vehicles v ON v.vehicle_id = l.vehicle_id";
+
+    public LotRepository(IConfiguration configuration)
+    {
+        _connectionString = configuration.GetConnectionString("DefaultConnection")
+            ?? throw new InvalidOperationException("DefaultConnection is not configured.");
+    }
+
+    public async Task<AuctionWindow?> GetAuctionWindowAsync(int auctionId)
+    {
+        await using var connection = new MySqlConnection(_connectionString);
+        await connection.OpenAsync();
+
+        await using var cmd = new MySqlCommand(
+            "SELECT starts_at, ends_at, status FROM auctions WHERE auction_id = @id", connection);
+        cmd.Parameters.AddWithValue("@id", auctionId);
+
+        await using var reader = await cmd.ExecuteReaderAsync();
+        if (!await reader.ReadAsync()) return null;
+
+        return new AuctionWindow
+        {
+            StartsAt = reader.GetDateTime("starts_at"),
+            EndsAt = reader.GetDateTime("ends_at"),
+            Status = reader.GetString("status")
+        };
+    }
+
+    public async Task<bool> VehicleExistsAsync(int vehicleId)
+    {
+        await using var connection = new MySqlConnection(_connectionString);
+        await connection.OpenAsync();
+
+        await using var cmd = new MySqlCommand(
+            "SELECT COUNT(*) FROM vehicles WHERE vehicle_id = @id", connection);
+        cmd.Parameters.AddWithValue("@id", vehicleId);
+        return Convert.ToInt32(await cmd.ExecuteScalarAsync()) > 0;
+    }
+
+    public async Task<bool> LotNumberExistsAsync(int auctionId, int lotNumber)
+    {
+        await using var connection = new MySqlConnection(_connectionString);
+        await connection.OpenAsync();
+
+        await using var cmd = new MySqlCommand(
+            "SELECT COUNT(*) FROM vehicle_lots WHERE auction_id = @auctionId AND lot_number = @lotNumber",
+            connection);
+        cmd.Parameters.AddWithValue("@auctionId", auctionId);
+        cmd.Parameters.AddWithValue("@lotNumber", lotNumber);
+        return Convert.ToInt32(await cmd.ExecuteScalarAsync()) > 0;
+    }
+
+    public async Task<bool> VehicleInAuctionAsync(int auctionId, int vehicleId)
+    {
+        await using var connection = new MySqlConnection(_connectionString);
+        await connection.OpenAsync();
+
+        await using var cmd = new MySqlCommand(
+            "SELECT COUNT(*) FROM vehicle_lots WHERE auction_id = @auctionId AND vehicle_id = @vehicleId",
+            connection);
+        cmd.Parameters.AddWithValue("@auctionId", auctionId);
+        cmd.Parameters.AddWithValue("@vehicleId", vehicleId);
+        return Convert.ToInt32(await cmd.ExecuteScalarAsync()) > 0;
+    }
+
+    public async Task<List<Lot>> GetByAuctionAsync(int auctionId)
+    {
+        var lots = new List<Lot>();
+
+        await using var connection = new MySqlConnection(_connectionString);
+        await connection.OpenAsync();
+
+        await using var cmd = new MySqlCommand(
+            SelectLotSql + " WHERE l.auction_id = @auctionId ORDER BY l.lot_number", connection);
+        cmd.Parameters.AddWithValue("@auctionId", auctionId);
+
+        await using var reader = await cmd.ExecuteReaderAsync();
+        while (await reader.ReadAsync())
+            lots.Add(MapLot(reader));
+
+        return lots;
+    }
+
+    public async Task<Lot?> GetByIdAsync(int lotId)
+    {
+        await using var connection = new MySqlConnection(_connectionString);
+        await connection.OpenAsync();
+
+        await using var cmd = new MySqlCommand(SelectLotSql + " WHERE l.lot_id = @lotId", connection);
+        cmd.Parameters.AddWithValue("@lotId", lotId);
+
+        await using var reader = await cmd.ExecuteReaderAsync();
+        return await reader.ReadAsync() ? MapLot(reader) : null;
+    }
+
+    public async Task<int> CreateAsync(int auctionId, int vehicleId, int lotNumber,
+        decimal startingPrice, decimal? reservePrice, decimal minimumIncrement,
+        DateTime biddingStartsAt, DateTime biddingEndsAt)
+    {
+        await using var connection = new MySqlConnection(_connectionString);
+        await connection.OpenAsync();
+
+        var sql = @"INSERT INTO vehicle_lots
+                        (auction_id, vehicle_id, lot_number, starting_price, reserve_price,
+                         minimum_increment, bidding_starts_at, bidding_ends_at)
+                    VALUES (@auctionId, @vehicleId, @lotNumber, @startingPrice, @reservePrice,
+                            @minimumIncrement, @biddingStartsAt, @biddingEndsAt);
+                    SELECT LAST_INSERT_ID();";
+
+        await using var cmd = new MySqlCommand(sql, connection);
+        cmd.Parameters.AddWithValue("@auctionId", auctionId);
+        cmd.Parameters.AddWithValue("@vehicleId", vehicleId);
+        cmd.Parameters.AddWithValue("@lotNumber", lotNumber);
+        cmd.Parameters.AddWithValue("@startingPrice", startingPrice);
+        cmd.Parameters.AddWithValue("@reservePrice", (object?)reservePrice ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("@minimumIncrement", minimumIncrement);
+        cmd.Parameters.AddWithValue("@biddingStartsAt", biddingStartsAt);
+        cmd.Parameters.AddWithValue("@biddingEndsAt", biddingEndsAt);
+
+        return Convert.ToInt32(await cmd.ExecuteScalarAsync());
+    }
+
+    public async Task WithdrawAsync(int lotId, int actorUserId)
+    {
+        await using var connection = new MySqlConnection(_connectionString);
+        await connection.OpenAsync();
+
+        await using var cmd = new MySqlCommand("sp_withdraw_lot", connection)
+        {
+            CommandType = System.Data.CommandType.StoredProcedure
+        };
+        cmd.Parameters.AddWithValue("p_lot_id", lotId);
+        cmd.Parameters.AddWithValue("p_actor", actorUserId);
+
+        await cmd.ExecuteNonQueryAsync();
+    }
+
+    private static Lot MapLot(MySqlDataReader reader)
+    {
+        var make = reader.GetString("make");
+        var model = reader.GetString("model");
+        var year = reader.GetInt32("manufacture_year");
+
+        return new Lot
+        {
+            LotId = reader.GetInt32("lot_id"),
+            AuctionId = reader.GetInt32("auction_id"),
+            LotNumber = reader.GetInt32("lot_number"),
+            VehicleId = reader.GetInt32("vehicle_id"),
+            Make = make,
+            Model = model,
+            ManufactureYear = year,
+            VehicleLabel = $"{year} {make} {model}",
+            StartingPrice = reader.GetDecimal("starting_price"),
+            ReservePrice = reader.IsDBNull(reader.GetOrdinal("reserve_price"))
+                ? null : reader.GetDecimal("reserve_price"),
+            MinimumIncrement = reader.GetDecimal("minimum_increment"),
+            BiddingStartsAt = reader.GetDateTime("bidding_starts_at"),
+            BiddingEndsAt = reader.GetDateTime("bidding_ends_at"),
+            Status = reader.GetString("current_status")
+        };
+    }
+}
+===== PROGRAM =====
+using Microsoft.AspNetCore.Authentication.Cookies;
+using VehicleAuction.Api.Repositories;
+using VehicleAuction.Api.Services;
+
+var builder = WebApplication.CreateBuilder(args);
+
+// Controllers
+builder.Services.AddControllers();
+
+// Auction Management
+builder.Services.AddScoped<AuctionRepository>();
+builder.Services.AddScoped<AuctionService>();
+
+// Vehicle Management
+builder.Services.AddScoped<VehicleRepository>();
+builder.Services.AddScoped<VehiclePhotoRepository>();
+
+// Bidding Management
+builder.Services.AddScoped<BidRepository>();
+builder.Services.AddScoped<BidService>();
+
+// Lot Management
+builder.Services.AddScoped<LotRepository>();
+builder.Services.AddScoped<LotService>();
+
+// Registration Management
+builder.Services.AddScoped<RegistrationRepository>();
+builder.Services.AddScoped<RegistrationService>();
+
+// Database Migrations
+builder.Services.AddScoped<DatabaseMigrationService>();
+
+// ==========================================
+// COOKIE AUTHENTICATION
+// ==========================================
+
+builder.Services.AddAuthentication(
+    CookieAuthenticationDefaults.AuthenticationScheme
+)
+.AddCookie(options =>
+{
+    options.Cookie.HttpOnly = true;
+    options.Cookie.SameSite = SameSiteMode.Lax;
+
+    options.Cookie.SecurePolicy =
+        builder.Environment.IsDevelopment()
+            ? CookieSecurePolicy.SameAsRequest
+            : CookieSecurePolicy.Always;
+
+    options.Events.OnRedirectToLogin = context =>
+    {
+        context.Response.StatusCode = 401;
+        return Task.CompletedTask;
+    };
+
+    options.Events.OnRedirectToAccessDenied = context =>
+    {
+        context.Response.StatusCode = 403;
+        return Task.CompletedTask;
+    };
+});
+
+// ==========================================
+// VEHICLE MANAGEMENT DEMO MODE
+// ==========================================
+
+var vehicleDemoMode =
+    builder.Environment.IsDevelopment() &&
+    builder.Configuration.GetValue<bool>(
+        "VehicleManagement:DemoMode");
+
+builder.Services.AddAuthorization(options =>
+{
+    options.AddPolicy("VehicleManagement", policy =>
+    {
+        if (vehicleDemoMode)
+        {
+            policy.RequireAssertion(context => true);
+        }
+        else
+        {
+            policy.RequireAuthenticatedUser();
+            policy.RequireRole("Admin");
+        }
+    });
+});
+
+// ==========================================
+// CORS CONFIGURATION
+// ==========================================
+
+var allowedOrigins = new[]
+{
+    "http://localhost:5173",
+    "http://127.0.0.1:5173"
+};
+
+builder.Services.AddCors(options =>
+{
+    options.AddPolicy("ReactFrontend", policy =>
+    {
+        policy
+            .WithOrigins(allowedOrigins)
+            .AllowAnyHeader()
+            .AllowAnyMethod()
+            .AllowCredentials();
+    });
+});
+
+// Build Application
+
+var app = builder.Build();
+
+// ==========================================
+// GLOBAL EXCEPTION HANDLING
+// ==========================================
+
+if (!app.Environment.IsDevelopment())
+{
+    app.UseExceptionHandler(errorApp =>
+    {
+        errorApp.Run(async context =>
+        {
+            var logger = context.RequestServices
+                .GetRequiredService<ILogger<Program>>();
+
+            var exceptionFeature =
+                context.Features.Get<
+                    Microsoft.AspNetCore.Diagnostics
+                    .IExceptionHandlerPathFeature>();
+
+            logger.LogError(
+                exceptionFeature?.Error,
+                "Unexpected error at {Path}",
+                context.Request.Path);
+
+            context.Response.StatusCode = 500;
+
+            await context.Response.WriteAsJsonAsync(new
+            {
+                message = "An unexpected server error occurred."
+            });
+        });
+    });
+}
+
+// ==========================================
+// DATABASE MIGRATIONS
+// ==========================================
+
+if (app.Environment.IsDevelopment() &&
+    app.Configuration.GetValue<bool>(
+        "DatabaseMigrations:RunOnStartup"))
+{
+    using var scope = app.Services.CreateScope();
+
+    var migrationService = scope.ServiceProvider
+        .GetRequiredService<DatabaseMigrationService>();
+
+    migrationService.CheckMigrationFiles();
+
+    await migrationService.ApplyMigrationsAsync();
+
+    Console.WriteLine(
+        "[SUCCESS] Automatic database migration completed.");
+}
+else
+{
+    Console.WriteLine(
+        "[INFO] Automatic database migrations disabled.");
+}
+
+// ==========================================
+// APPLICATION MIDDLEWARE
+// ==========================================
+
+app.UseRouting();
+
+app.UseCors("ReactFrontend");
+
+app.UseAuthentication();
+
+app.UseAuthorization();
+
+// ==========================================
+// VEHICLE MODULE REQUEST PROTECTION
+// ==========================================
+
+app.Use(async (context, next) =>
+{
+    var request = context.Request;
+
+    var isVehicleModule =
+        request.Path.StartsWithSegments("/api/vehicles") ||
+        request.Path.StartsWithSegments("/api/consignors") ||
+        request.Path.StartsWithSegments("/api/yard-locations") ||
+        request.Path.StartsWithSegments("/api/vehicle-reports");
+
+    // Demo access is restricted to the local computer.
+    if (vehicleDemoMode && isVehicleModule)
+    {
+        var remoteIp = context.Connection.RemoteIpAddress;
+
+        if (remoteIp?.IsIPv4MappedToIPv6 == true)
+        {
+            remoteIp = remoteIp.MapToIPv4();
+        }
+
+        if (remoteIp == null ||
+            !System.Net.IPAddress.IsLoopback(remoteIp))
+        {
+            context.Response.StatusCode = 403;
+
+            await context.Response.WriteAsJsonAsync(new
+            {
+                message = "Vehicle demo access is local only."
+            });
+
+            return;
+        }
+    }
+
+    var isWriteRequest =
+        HttpMethods.IsPost(request.Method) ||
+        HttpMethods.IsPut(request.Method) ||
+        HttpMethods.IsPatch(request.Method) ||
+        HttpMethods.IsDelete(request.Method);
+
+    if (isVehicleModule && isWriteRequest)
+    {
+        var origin =
+            request.Headers["Origin"].ToString();
+
+        if (!allowedOrigins.Contains(
+            origin,
+            StringComparer.OrdinalIgnoreCase))
+        {
+            context.Response.StatusCode = 403;
+
+            await context.Response.WriteAsJsonAsync(new
+            {
+                message = "Request origin is not allowed."
+            });
+
+            return;
+        }
+    }
+
+    await next();
+});
+
+// ==========================================
+// API CONTROLLERS
+// ==========================================
+
+app.MapControllers();
+
+// ==========================================
+// HEALTH CHECK
+// ==========================================
+
+app.MapGet("/", () => Results.Ok(new
+{
+    message = "Vehicle Auction API is running"
+}));
+
+// ==========================================
+// STARTUP INFORMATION
+// ==========================================
+
+Console.WriteLine(
+    "==========================================");
+
+Console.WriteLine(
+    "       AUREUM AUCTIONS BACKEND");
+
+Console.WriteLine(
+    "==========================================");
+
+Console.WriteLine(
+    $"Environment: {app.Environment.EnvironmentName}");
+
+Console.WriteLine(
+    $"Vehicle Demo Mode: {(vehicleDemoMode ? "ENABLED" : "DISABLED")}");
+
+Console.WriteLine(
+    $"Vehicle Authorization: {(vehicleDemoMode ? "LOCAL DEMO" : "ADMIN ONLY")}");
+
+Console.WriteLine(
+    "==========================================");
+
+app.Run();
