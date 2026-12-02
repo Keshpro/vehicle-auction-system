@@ -27,6 +27,10 @@ builder.Services.AddScoped<LotService>();
 builder.Services.AddScoped<RegistrationRepository>();
 builder.Services.AddScoped<RegistrationService>();
 
+// Notifications Management
+builder.Services.AddScoped<NotificationRepository>();
+builder.Services.AddScoped<NotificationService>();
+
 // Database Migrations
 builder.Services.AddScoped<DatabaseMigrationService>();// Auction Closure Background Service
 builder.Services.AddHostedService<LotClosureBackgroundService>();

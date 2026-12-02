@@ -16,6 +16,7 @@ import {
 import {
   Menu,
   X,
+  Bell,
   CarFront,
   UserRound,
   ArrowRight,
@@ -39,6 +40,8 @@ import {
   AlertCircle,
   CheckCircle2,
 } from "lucide-react";
+
+import { getUnreadCount } from "../../features/notifications/services/notificationService";
 
 // ==========================================
 // API CONFIGURATION
@@ -256,6 +259,7 @@ export default function Navbar() {
   const navigate = useNavigate();
 
   const { user, loading, signOut } = useAuth();
+  const [unreadCount, setUnreadCount] = useState(0);
 
   // ==========================================
   // MANAGEMENT ACCESS
@@ -400,6 +404,24 @@ export default function Navbar() {
       );
     };
   }, [processing]);
+
+  useEffect(() => {
+  if (!user) {
+    setUnreadCount(0);
+    return;
+  }
+
+  const loadUnreadCount = async () => {
+    try {
+      const count = await getUnreadCount();
+      setUnreadCount(count);
+    } catch (error) {
+      console.error("Failed to load unread notifications:", error);
+    }
+  };
+
+  loadUnreadCount();
+}, [user]);
 
   // ==========================================
   // LOAD REAL VEHICLES AND YARDS
@@ -1058,8 +1080,23 @@ export default function Navbar() {
           <div className="hidden shrink-0 items-center gap-3 xl:flex">
 
             {!loading && (
-              user ? (
-                <>
+              user ? ( <>{/* NOTIFICATION BELL  */}
+      <Link
+        to="/notifications"
+        onClick={closeMenu}
+        className="relative flex items-center justify-center rounded-full p-2 text-slate-600 hover:bg-slate-100 hover:text-red-600"
+        title="Notifications"
+      >
+        <Bell size={22} />
+
+        {unreadCount > 0 && (
+          <span className="absolute -right-1 -top-1 flex h-5 min-w-5 items-center justify-center rounded-full bg-red-600 px-1 text-xs font-bold text-white">
+            {unreadCount > 99 ? "99+" : unreadCount}
+          </span>
+        )}
+      </Link>
+
+      <div className="flex items-center gap-2 rounded-lg bg-slate-50 px-3 py-2.5"></div>
                   <div className="flex items-center gap-2 rounded-lg bg-slate-50 px-3 py-2.5">
 
                     <UserRound
