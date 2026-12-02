@@ -1,3 +1,4 @@
+
 import { Route, Routes } from "react-router-dom";
 import RegisterPage from "../features/auth/pages/RegisterPage";
 import MainLayout from "../components/layout/MainLayout";
@@ -16,11 +17,14 @@ import AuditLogsPage from "../features/reporting/pages/AuditLogsPage";
 import BidAuctionPage from "../features/bidding/pages/BidAuctionPage";
 import CreateAuctionPage from "../features/auctions/pages/CreateAuctionPage";
 import AuctionDetailsPage from "../features/auctions/pages/AuctionDetailsPage";
+import NotificationsPage from "../features/notifications/pages/NotificationsPage";
+
 export default function AppRoutes() {
   return (
     <Routes>
       <Route element={<MainLayout />}>
         <Route index element={<Home />} />
+
         <Route path="admin" element={<AdminRoutes />}>
           <Route index element={<AdminDashboard />} />
           <Route path="users" element={<UserManagement />} />
@@ -32,6 +36,12 @@ export default function AppRoutes() {
           <Route path="auctions/:id" element={<AuctionDetailsPage />} />
           <Route path="auctions/:id/edit" element={<CreateAuctionPage />} />
         </Route>
+
+        {/* Notifications */}
+        <Route
+          path="notifications"
+          element={<NotificationsPage />}
+        />
 
         {/* Real Auction Listing and Bid Management */}
         <Route path="auctions" element={<AuctionListPage />} />
